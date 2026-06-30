@@ -12,29 +12,30 @@ description: Add, review, update, and validate recipe-local context-parallel
 Add context parallelism to a recipe while preserving the non-CP training
 semantics.
 
-Use this skill as the route map:
+A correct CP implementation must:
 
-- keep the step order and routing rules in this file;
-- put stable runtime facts in `references/runtime_contract.md`;
-- put optional failure-mechanism contracts in mechanism references;
-- put test-layer policy in `references/validation_system.md`;
-- put executable public-test helpers in `references/asserts.py`;
-- keep model-family details recipe-local or mechanism-local.
+- keep each context rank on the same logical samples;
+- split dense token and model-family fields only with explicit ownership;
+- route attention through CP-compatible runtime metadata or dispatch;
+- preserve label, position, packing, auxiliary hidden, and gradient semantics;
+- validate public invariants before claiming correctness.
 
-Do not add one reference file per model. Add or use references by mechanism:
-packed attention topology, VLM/media ownership, custom attention dispatch,
-auxiliary hidden layout, gradient sync order, and runtime parity.
+Use this skill as the workflow entry point. Read `runtime/contract.md` for
+stable CP runtime facts, then read only the mechanism or validation files that
+match the recipe. Do not add one mechanism file per model; encode
+model-specific details in the recipe-local implementation or recipe-local
+validation knobs.
 
 ## File Roles
 
 - `SKILL.md`: workflow, routing, and output expectations only.
-- `references/runtime_contract.md`: stable CP runtime and kit contracts that
+- `runtime/contract.md`: stable CP runtime and kit contracts that
   apply before any model-family pattern.
-- `references/*_*.md`: optional mechanism contracts; read only when that
+- `mechanisms/*.md`: optional mechanism contracts; read only when that
   mechanism appears in the recipe.
-- `references/validation_system.md`: test-layer boundaries and public
+- `validation/system.md`: test-layer boundaries and public
   validation workflow.
-- `references/asserts.py`: canonical executable assertion template copied into
+- `validation/asserts.py`: canonical executable assertion template copied into
   recipe-local tests.
 
 ## Required Inputs
@@ -62,45 +63,48 @@ derived from the repository or user request.
 
 Before large code edits, create the recipe-local validation surface:
 
-- copy `references/asserts.py` to
+- copy `validation/asserts.py` to
   `recipes/<recipe>/tests/skills/context-parallel/asserts.py` if missing;
 - keep that copied file as the canonical recipe-local CP assertion surface;
 - add `tests/test_contract.py` from `tests/templates/test_contract.py.template`
   when semantic CP checks are needed;
 - fill recipe-local knobs in assertions, such as attention class names,
   model-family field names, runtime probe hooks, and parity artifact paths;
-- enable the mechanism-specific assertion hooks named by the references you
+- enable the mechanism-specific assertion hooks named by the files you
   read;
 - run the public tests on the baseline and confirm they fail for missing CP
   behavior.
 
 Public validation should check invariants, not expected diffs from a demo.
 
-### 2. Route References
+### 2. Route Supplemental Files
 
-Read only the references that match the recipe:
+Read these default files for every CP task:
+
+- stable runtime and kit contracts:
+  `runtime/contract.md`;
+- validation layer mechanics:
+  `validation/system.md`.
+
+Then read only the mechanism files that match the recipe:
 
 - packed or varlen attention metadata:
-  `references/packed_attention_topology.md`;
-- VLM, audio, or other model-family media fields:
-  `references/vlm_media_ownership.md`;
+  `mechanisms/packed_attention_topology.md`;
+- VLM, audio, retrieval, or other model-family dense fields:
+  `mechanisms/model_family_field_ownership.md`;
 - custom attention wrappers or external attention dispatch:
-  `references/custom_attention_dispatch.md`;
+  `mechanisms/custom_attention_dispatch.md`;
 - auxiliary hidden tensors entering the LLM:
-  `references/auxiliary_hidden_layout.md`;
+  `mechanisms/auxiliary_hidden_layout.md`;
 - custom optimizer step, gradient scaling, or clipping:
-  `references/gradient_sync_order.md`;
+  `mechanisms/gradient_sync_order.md`;
 - real distributed correctness or impact claim:
-  `references/runtime_parity_validation.md`;
-- stable runtime and kit contracts:
-  `references/runtime_contract.md`;
-- validation layer mechanics:
-  `references/validation_system.md`.
+  `validation/runtime_parity.md`;
 
 If a detail applies only to one recipe, keep it in that recipe. If it applies to
 a model family, encode it as a conditional pattern or recipe-local assertion
 knob. Promote only cross-recipe CP invariants to this file or
-`references/asserts.py`.
+`validation/asserts.py`.
 
 ### 3. Configure Mesh And Backend
 
@@ -146,7 +150,7 @@ matching attention modules through Ulysses. Class-level metadata is preferred,
 but recipe-local patchers may also bind `model.CP_MODULE_CONFIG` dynamically
 before `parallelize_model(...)`; public tests should recognize either pattern.
 If the installed model wraps or overrides attention dispatch, also validate the
-executable dispatch path with `references/custom_attention_dispatch.md`.
+executable dispatch path with `mechanisms/custom_attention_dispatch.md`.
 
 ### 5. Prepare Context-Local Batches
 
@@ -239,7 +243,7 @@ Generate parity metrics non-invasively by default: use recipe-local runners,
 smoke hooks, method wrappers, or generic observation surfaces before changing
 production recipe engine/model code.
 
-Use `references/validation_system.md` to map each mechanism reference to the
+Use `validation/system.md` to map each mechanism file to the
 recipe knobs, executable probes, and assertion hooks that public tests should
 call. Do not force parity artifacts into structure or contract tests; check them
 only in parity/impact tests or when a recipe explicitly declares artifact paths.
@@ -252,22 +256,26 @@ Report:
 - CP size and mesh config;
 - attention classes covered by `CP_MODULE_CONFIG`;
 - fields covered by `CPSequenceSpec`;
-- model-family patch location and matched pattern references;
+- model-family patch location and matched mechanism files;
 - where `sync_cp_grads(...)` runs;
 - public validation commands and results;
 - smoke/parity commands, artifacts, and results;
 - unresolved blocked runtime validation, if any.
 
-## Read On Demand
+## File Map
 
-- `references/runtime_contract.md`: stable mesh, Ulysses, CPKit, and runtime
-  contracts.
-- `references/packed_attention_topology.md`: packed/varlen attention topology.
-- `references/vlm_media_ownership.md`: dense model-family media ownership.
-- `references/custom_attention_dispatch.md`: custom attention dispatch.
-- `references/auxiliary_hidden_layout.md`: auxiliary hidden tensor layout.
-- `references/gradient_sync_order.md`: optimizer and CP gradient sync order.
-- `references/runtime_parity_validation.md`: hard runtime and parity validation.
-- `references/validation_system.md`: validation layers, canonical assertions,
-  and blocked hard-validation semantics.
-- `references/asserts.py`: canonical recipe-local assertion template.
+Default:
+
+- `runtime/contract.md`: stable CP runtime and kit contracts.
+- `validation/system.md`: validation layers and assertion placement.
+- `validation/asserts.py`: copy into recipe-local tests.
+
+Conditional:
+
+- `mechanisms/packed_attention_topology.md`: packed/varlen metadata.
+- `mechanisms/model_family_field_ownership.md`: non-token dense fields.
+- `mechanisms/custom_attention_dispatch.md`: wrapped or external attention.
+- `mechanisms/auxiliary_hidden_layout.md`: auxiliary hidden tensors entering the
+  LLM.
+- `mechanisms/gradient_sync_order.md`: custom optimizer or grad scaling.
+- `validation/runtime_parity.md`: hard distributed/parity validation.

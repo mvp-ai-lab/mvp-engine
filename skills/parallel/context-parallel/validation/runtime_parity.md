@@ -23,7 +23,7 @@ contract assertions, model implementation strategy, or runtime mesh semantics.
 
 ## Assertion Hooks
 
-Use `assert_cp_parity_artifact(...)` from `references/asserts.py` in
+Use `assert_cp_parity_artifact(...)` from `validation/asserts.py` in
 `tests/test_parity.py` or a skill-local impact test. Set
 `PARITY_ARTIFACT_PATHS` in the recipe-local assertion copy only for parity or
 impact tests that should require existing artifacts.

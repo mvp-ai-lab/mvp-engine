@@ -260,7 +260,11 @@ def assert_sequence_specs_contract(engine_files: list[Path]) -> None:
     assert fields & {"labels", "shift_labels"}, "CPSequenceSpec should include labels or shift_labels."
 
 
-def assert_model_family_dataflow_contract(engine_files: list[Path], model_files: list[Path], test_files: list[Path]) -> None:
+def assert_model_family_dataflow_contract(
+    engine_files: list[Path],
+    model_files: list[Path],
+    test_files: list[Path],
+) -> None:
     fields = _cp_sequence_spec_fields(engine_files)
     inferred_model_fields = {field for field in fields if _looks_like_model_family_field(field)}
     model_family_fields = inferred_model_fields | set(MODEL_FAMILY_SEQUENCE_FIELDS)

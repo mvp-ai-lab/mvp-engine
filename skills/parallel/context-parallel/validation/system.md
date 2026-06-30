@@ -1,6 +1,6 @@
 # Context Parallel Validation System
 
-Use this file for test-layer policy and for mapping mechanism references to
+Use this file for test-layer policy and for mapping mechanism files to
 executable assertion hooks.
 
 This file owns:
@@ -21,7 +21,7 @@ This file does not own:
 
 For a fresh implementation task:
 
-1. Copy `references/asserts.py` to
+1. Copy `validation/asserts.py` to
    `recipes/<recipe>/tests/skills/context-parallel/asserts.py` if missing.
 2. Add `tests/test_contract.py` from
    `tests/templates/test_contract.py.template` when semantic CP checks are
@@ -58,14 +58,14 @@ canonical template and fill recipe-local knobs.
 
 ## Mechanism Hook Map
 
-When a mechanism reference applies, connect it to executable validation:
+When a mechanism file applies, connect it to executable validation:
 
 - packed attention topology:
   `assert_packed_topology_matches_flattened_qkv(...)` using metadata and the
   actual Q/K/V length observed at the attention boundary, or
   `assert_ulysses_pregather_topology_matches_global_qkv(...)` at a pre-Ulysses
   local Q/K/V boundary;
-- VLM or model-family media ownership:
+- model-family field ownership:
   `MODEL_FAMILY_SEQUENCE_FIELDS`,
   `MODEL_FAMILY_HELPER_NAMES`,
   `MODEL_FAMILY_NATIVE_LOCAL_FORWARD`,

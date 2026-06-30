@@ -5,7 +5,7 @@ Use when the recipe builds packed or varlen attention metadata such as
 
 This file owns the contract between attention topology metadata and the Q/K/V
 tensors consumed by attention. It does not own mesh setup, generic CPKit
-slicing, media ownership, or parity artifact format.
+slicing, model-family field ownership, or parity artifact format.
 
 ## Invariant
 
@@ -33,7 +33,7 @@ slicing, media ownership, or parity artifact format.
 ## Assertion Hooks
 
 Use `assert_packed_topology_matches_flattened_qkv(...)` from
-`references/asserts.py` in a recipe-local contract or smoke test. Call it at the
+`validation/asserts.py` in a recipe-local contract or smoke test. Call it at the
 point where the `cu_seq_lens*` metadata and the actual flattened Q/K/V length
 are both available. Use
 `assert_ulysses_pregather_topology_matches_global_qkv(...)` only at a

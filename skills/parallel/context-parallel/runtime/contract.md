@@ -13,12 +13,12 @@ This file owns:
 This file does not own:
 
 - packed/varlen topology details;
-- model-family media ownership;
+- model-family field ownership;
 - custom attention wrapper details;
 - auxiliary hidden layout;
 - parity test design.
 
-Those belong in the mechanism references.
+Those belong in the mechanism files.
 
 ## Mesh Contract
 
@@ -77,7 +77,8 @@ Use `mvp_engine.kit.CPKit` for generic operations:
 - sequence/full-hidden layout transforms.
 
 Use recipe-local or model-family helpers only for semantics not owned by the
-generic kit, such as media row ownership or model-specific local indices.
+generic kit, such as model-family row ownership or model-specific local
+indices.
 
 ## Label And Position Contract
 
