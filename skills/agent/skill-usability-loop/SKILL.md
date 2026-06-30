@@ -1,297 +1,262 @@
 ---
 name: skill-usability-loop
-description: Run a test-driven convergence loop for improving a repository skill
-  until fresh agents can use it to produce correct code. Use when a user
-  provides a target skill, a novice coding task, optional demo/reference oracle,
-  and a round budget or correctness goal. The loop isolates novice code in
-  temporary shared git worktrees, derives public validation before coding,
-  requires resource-backed hard validation when available, and edits the skill
-  only through general reusable instructions, scaffolds, and tests.
+description: Run a test-catalog convergence loop for improving an incomplete
+  repository skill until fresh agents can use it to produce correct code. Use
+  when a user provides a target skill, coding task, optional reference oracle,
+  and round budget. The loop makes the skill itself remember lessons through
+  SKILL.md, reusable test cases, assertion templates, test docs, and scaffolds,
+  while each round uses fresh agents with no cross-round prompt leakage.
 ---
 
 # Skill Usability Loop
 
 ## Goal
 
-Make a skill usable enough that a fresh agent can run it and converge to
-correct code within the declared task scope.
+Improve an incomplete target skill until a fresh agent can use it to generate
+correct code for the declared task scope.
 
-Optimize three surfaces together:
+The target skill must become the memory of the loop. Round experience may flow
+forward only through files inside the target skill, such as:
 
-- **Instruction quality:** the skill routes the agent toward the right design.
-- **Validation quality:** public tests catch wrong code and guide self-repair.
-- **Generality:** edits apply to suitable future recipes, not only the demo.
+- `SKILL.md` introduction and routing;
+- reusable test cases and assertion templates;
+- test documentation, activation rules, and resource requirements;
+- scaffolds, runners, hooks, and blocked-validation schemas.
 
-Treat the skill as a small development system: workflow plus reusable
-validation plus diagnosis. Do not solve convergence by only adding prose.
+Do not make convergence depend on the orchestrator prompt remembering previous
+rounds.
 
-## Inputs
+## Core Model
 
-Require or derive:
+There is one validation surface: the tests installed for the coder. Do not keep
+a separate hidden validation set as the long-term authority. If a reviewer finds
+a bug that future coders should learn from, turn it into a visible reusable
+test, assertion, scaffold, or skill instruction.
 
-- target skill path;
-- one-sentence novice task;
-- optional demo/reference oracle for evaluator roles only;
-- round budget or stop criteria;
-- main checkout path and existing virtual environment;
-- shared worktree root;
-- local resource instructions and resource paths, such as `CUSTOM.md`, `data/`,
-  model caches, credentials, checkpoints, or scheduler requirements;
-- correctness scope, including static, runtime, parity, and blocked-validation
-  rules.
+Reference/demo/oracle material may help reviewers understand correctness, but
+it must not become hidden acceptance that the coder never sees.
 
-Ask only when the target skill, novice task, resource path, or correctness
-standard cannot be derived from repository context or the user request.
+## Target Skill Requirements
+
+Expect every target skill to grow toward this structure:
+
+- `SKILL.md`: short entry document with goal, non-goals, workflow, and routing.
+- test catalog: reusable tests/assertions grouped by invariant or mechanism.
+- test docs: what each test checks, when to enable it, required resources, and
+  how failures guide repair.
+- scaffolds/templates: optional glue for installing tests into recipes.
+
+Each catalog test should declare:
+
+- invariant checked;
+- activation conditions;
+- expected layer: structure, contract, smoke, parity, or impact;
+- required resources;
+- command or integration point;
+- failure meaning and repair direction;
+- what counts as weakening or gaming the test.
 
 ## Roles
 
-Use the six project custom agents in `.codex/agents/`:
+Use fresh custom agents from `.codex/agents/`:
 
-- `tester`: derives public/private validation, then runs acceptance.
-- `novice-coder`: uses the skill and public validation to implement and
-  self-repair.
-- `code-reviewer`: independently reviews novice output for correctness.
-- `skill-diagnoser`: converts round evidence into edit taxonomy.
-- `skill-writer`: edits only the target skill and related skill assets.
-- `writing-supervisor`: gates skill/config/reference changes for generality.
+- `test-generator`: selects and installs applicable tests from the target
+  skill's catalog.
+- `coder`: implements the task and must pass the installed tests.
+- `code-reviewer`: reviews the implementation and test integrity, then writes
+  skill/test improvement requests.
+- `skill-editor`: edits the target skill so the next fresh round receives the
+  lesson through files, not prompt memory.
+- `writing-supervisor`: gates the edited skill for generality, clarity, and
+  test-catalog quality.
 
-Spawn every subagent fresh with `fork_context=false`. Close agents after their
-reports are captured.
+Spawn each role with a clean context. Keep role prompts stable across rounds.
 
 ## Round Setup
 
-For every round that may produce code:
+For each round:
 
-1. Create a fresh git worktree on a shared filesystem, not under `/tmp`.
+1. Freeze the baseline code, target skill revision, user task, optional oracle,
+   round budget, and stop criteria.
+2. Create a fresh git worktree on a shared filesystem, not under `/tmp`.
    Prefer:
    `<main-parent>/.skill-usability-worktrees/<repo-name>/<round-id>`.
-2. Put the baseline code plus the current target skill revision in that
-   worktree.
 3. Link required local resources into the worktree. Do not copy large or mutable
-   resources. Include local instruction files such as `CUSTOM.md`, data
-   directories, model/cache directories, credential mounts, and any resource
-   paths required by the user, repository, target skill, public tests, smoke, or
-   parity commands.
-4. Record the main checkout path, worktree path, target skill revision, novice
-   task, oracle visibility, resources linked, public/private validation scope,
-   and stop criteria.
-5. Use the main checkout's existing `uv` virtual environment for commands run
+   resources. Link instruction files such as `CUSTOM.md`, data directories,
+   model/cache directories, credential mounts, scheduler paths, and any resource
+   path required by the user or target skill.
+4. Use the main checkout's existing `uv` virtual environment for commands run
    from the worktree. Do not create or sync a worktree-local environment unless
    the user explicitly asks.
+5. Give round agents the worktree path, target skill path, task, linked
+   resources, and command environment.
 
-If required local instructions or resources are absent from the worktree, stop
-round setup and fix the links before spawning agents.
+If required instructions or resources are missing from the worktree, fix setup
+before starting agents.
 
-Do not expose demo/reference implementation details, expected diffs, private
-acceptance checks, or solution walkthroughs to the novice.
+Do not give test-generator or coder previous round summaries, reviewer
+findings, demo diffs, reference implementations, or expected solutions.
 
 ## Round Flow
 
-### 1. Derive Validation Before Coding
+### 1. Generate Tests First
 
-Spawn `tester` first.
+Spawn `test-generator`.
 
-Tester produces:
+It reads only:
 
-- **public validation:** visible tests/checks the novice can run and use for
-  self-repair;
-- **private acceptance:** hidden evaluator checks for reviewer/tester use.
+- user task;
+- repository and recipe/model overview;
+- target skill `SKILL.md`;
+- target skill test catalog, docs, and scaffolds;
+- linked resource instructions.
 
-Public validation must encode invariants, not demo-specific diffs. For code
-generation skills, prefer layered checks:
+It installs all applicable target-skill tests into the recipe/worktree test
+surface. It may write recipe-local glue or fill documented knobs, but it should
+not invent one-off invariant tests outside the catalog. If an obvious necessary
+test is missing from the catalog, it reports `missing_catalog_test`.
 
-- structure for files/imports/config;
-- contract for cheap semantic invariants;
-- smoke for a real small runtime path;
-- parity/impact for real metrics when correctness depends on runtime behavior.
+Installed tests are the feedback mechanism for the coder. They may include
+structure, contract, smoke, parity, impact, or resource-backed tests. If a test
+requires GPU, scheduler, data, model weights, or another hard resource and the
+resource instructions exist, the test command must attempt the real resource.
+Failure or resource blockage is a test failure/blocker, not a pass.
 
-If the target skill or user/repository instructions define GPU, distributed,
-runtime, parity, or end-to-end validation, tester must make that hard validation
-part of acceptance. If a resource path or local GPU exists, tester must attempt
-the real validation. A failed resource attempt is blocked/failed validation, not
-a pass. Only when no resource path exists may tester add surrogate static or CPU
-checks, and those do not satisfy hard validation.
+### 2. Code Against The Tests
 
-### 2. Novice Implementation And Self-Repair
+Spawn `coder`.
 
-Spawn `novice-coder` with only:
+It reads only:
 
-- the novice task;
-- target skill path/name;
-- main checkout path for `.venv`;
-- round worktree path for all edits;
-- public validation from step 1.
+- user task;
+- target skill;
+- installed tests and test docs;
+- repository instructions and linked resources.
 
-Novice implements in the worktree, runs public validation, and self-repairs
-until public validation passes or a concrete blocker is recorded.
+It edits only the round worktree. It must run the installed tests and self-repair
+until they pass or a concrete blocker is recorded.
 
-Novice must not delete, weaken, skip, or fake validation.
+Coder must not delete, weaken, skip, fake, or rewrite installed tests. Temporary
+debug tests are allowed only if they do not replace the installed tests and are
+removed or clearly marked as non-authoritative before the final report.
 
-Novice reports:
+### 3. Review Code And Test Integrity
 
-- files changed;
-- first-pass failures or uncertainty;
-- validation commands and final results;
-- self-repair changes caused by failures;
-- skill guidance used;
-- unresolved blockers or guesses.
+Spawn `code-reviewer`.
 
-### 3. Review And Acceptance In Parallel
+Reviewer may use reference/demo/oracle material if supplied. It checks:
 
-After novice output, run `code-reviewer` and post-coding `tester` on the same
-worktree. They may run in parallel.
+- final implementation correctness;
+- whether the coder gamed, weakened, or bypassed tests;
+- whether installed tests were too weak, missing, over-specific, or misleading;
+- whether skill instructions routed the coder correctly.
 
-Reviewer:
+Reviewer does not create hidden long-lived tests. Every actionable finding must
+state how it should flow back into the target skill:
 
-- evaluates final code correctness;
-- may use demo/reference oracle;
-- classifies findings with the taxonomy below.
+- instruction change;
+- catalog test or assertion;
+- activation rule or test doc;
+- scaffold/hook/runner;
+- recipe-local-only note;
+- out-of-scope or external blocker.
 
-Tester:
+### 4. Edit The Skill Memory
 
-- reruns public validation;
-- runs private acceptance;
-- attempts required hard validation through linked resource instructions;
-- reports exact commands, artifacts, pass/fail, and resource blockers.
+Spawn `skill-editor` with the reviewer edit brief.
 
-Do not run reviewer/tester on later skill edits. They validate only the novice
-output for this round.
+Edit only the target skill and explicitly related skill assets. Prefer changes
+in this order:
 
-### 4. Diagnose
+1. reusable test cases, assertion templates, and activation metadata;
+2. test documentation and failure repair guidance;
+3. scaffold, hook, runner, or blocked-resource schema;
+4. concise `SKILL.md` introduction/routing updates.
 
-Spawn `skill-diagnoser` with the validation plan, novice report, reviewer
-report, and tester report.
+Do not record round history. Do not paste demo implementation code. Convert
+demo-specific findings into general invariants, conditional model-family tests,
+or recipe-local knobs.
 
-Use this taxonomy:
+### 5. Gate The Skill Edit
 
-- `instruction_gap`: the skill did not route the agent clearly enough.
-- `validation_gap`: public validation missed a cheap or required catchable
-  issue.
-- `debug_guidance_gap`: validation failed but gave poor repair direction.
-- `missing_scaffold`: a reusable hook, template, script, or schema is missing.
-- `misleading_example`: an example caused wrong generalization.
-- `over_specific_to_demo`: the fix would encode demo-specific details.
-- `implementation_bug`: novice code is wrong, but not yet proven skill-caused.
-- `not_skill_issue`: outside scope, unrelated dirty state, or external resource
-  failure after exact blocked command is recorded.
+Run `writing-supervisor` and `code-reviewer` on the edited target skill.
 
-Rules:
+Writing supervisor checks:
 
-- If public validation missed a cheap catchable correctness issue, prefer
-  `validation_gap`.
-- If public validation caught the issue but novice could not repair it, prefer
-  `instruction_gap`, `debug_guidance_gap`, or `missing_scaffold`.
-- If only demo-specific details would fix it, classify
-  `over_specific_to_demo` and require a general invariant before editing.
-- Only `instruction_gap`, `validation_gap`, `debug_guidance_gap`,
-  `missing_scaffold`, `misleading_example`, and `over_specific_to_demo` may
-  drive skill edits.
+- generic skill text is not demo-specific;
+- tests encode invariants rather than branch diffs;
+- test docs explain activation, resources, and failure meaning;
+- file identity and routing are clear;
+- hard validation is not downgraded when resources exist;
+- agents can use the skill without round-summary prompt leakage.
 
-### 5. Edit Skill
+Reviewer checks whether the edit would have exposed the previous round's
+failure to a fresh test-generator/coder.
 
-Spawn `skill-writer` only after diagnosis.
+If either gate fails, return to the same `skill-editor` with only the gate
+findings. Repeat edit and gate until both pass or the round budget is blocked.
 
-Edit priority:
+### 6. Start A Fresh Round
 
-1. public validation or assertion templates;
-2. scaffold, hook, runner, blocked-validation schema, or test template;
-3. debug guidance tied to observed failures;
-4. concise prose.
+After gates pass, delete the round worktree. Create a new worktree and restart
+from round setup with fresh agents and the updated target skill.
 
-Generalization rules:
-
-- Keep `SKILL.md` short and route-map-like.
-- Put mechanism, model-family, framework, or validation details in the skill's
-  bundled files, gated by applicability.
-- Do not write round history into the skill.
-- Do not paste demo implementation code into the generic skill.
-- Convert demo failures into general invariants, reusable tests, conditional
-  guidance, or recipe-local knobs.
-- Keep one-recipe fixes recipe-local.
-- Promote only cross-recipe invariants to the generic skill or canonical
-  validation assets.
-
-### 6. Writing Gate
-
-Spawn `writing-supervisor` after skill edits.
-
-Supervisor reviews only skill files, references/resources, validation templates,
-and custom-agent configuration changes. It rejects:
-
-- demo-specific edits;
-- prose-only fixes for testable failures;
-- branch-specific expected diffs;
-- unclear file identity or read-on-demand routing;
-- public tests that cannot help future recipe authors;
-- resource-blocked hard validation treated as pass.
-
-If writing fails, return once to `skill-writer` with the supervisor findings.
-Do not start a new novice round until writing passes.
-
-### 7. Continue Or Stop
-
-If writing passes and stop criteria are not met, delete the round worktree,
-create a new clean worktree, and restart from round setup with a fresh tester
-and fresh novice.
-
-Never reuse novice context across rounds. Do not only rerun novice after a
-failed round; run the full review, acceptance, diagnosis, edit, and writing gate
-sequence.
+The next round prompt must stay the same except for paths and round identifiers.
+All learning must come from files in the target skill.
 
 ## Parallelism
 
-Allowed parallel work:
+Allowed:
 
-- reviewer and post-coding tester after novice completes;
-- local diff/format checks while writing-supervisor reviews;
-- independent static checks after file edits.
+- local syntax/format checks while writing-supervisor reviews;
+- independent post-edit reviewer and writing-supervisor gates.
 
-Do not parallelize steps that depend on each other:
+Not allowed:
 
-- tester public validation must precede novice coding;
-- skill edits must wait for diagnosis;
-- regression must wait for writing gate pass.
+- coder before test-generator finishes installing tests;
+- skill-editor before reviewer produces an edit brief;
+- new round before edit gates pass;
+- passing round history to test-generator or coder prompts.
 
 ## Stop Criteria
 
-Default success requires two consecutive fresh novice rounds with:
+Default success requires two consecutive fresh rounds where:
 
-- public validation passing;
-- private acceptance passing;
-- required real hard validation passing when resources or resource instructions
-  exist;
-- no unresolved reviewer/tester correctness findings;
-- no hidden demo implementation dependency;
-- latest skill edits remaining general and reusable.
+- test-generator installs a complete applicable test set with no
+  `missing_catalog_test`;
+- coder passes all installed tests or only hits user-accepted resource blockers;
+- code-reviewer finds no unresolved correctness, test-integrity, or skill-caused
+  findings;
+- post-edit gates are unnecessary because no skill/test changes are required;
+- no hidden reference implementation detail is needed for the coder to succeed.
 
-If hard validation is resource-blocked after following the prescribed resource
-path, stop as blocked/failed unless the user explicitly defined that blocked
-hard validation may remain unresolved.
+Budget stop reports unresolved findings grouped as:
 
-Budget stop:
-
-- stop after the user's round budget;
-- report unresolved findings grouped as instruction unclear, validation weak,
-  scaffold missing, debug guidance weak, runtime resource blocked, task needs
-  code/kit support, or edit would be too demo-specific.
+- instruction still unclear;
+- catalog tests missing or weak;
+- test docs/activation unclear;
+- scaffold or hook missing;
+- hard resource blocked;
+- task needs code/kit support;
+- proposed edit would be too demo-specific.
 
 ## Output
 
 Return:
 
-- per-round subagent reports;
-- first-pass correctness vs self-repair correctness;
-- public validation coverage;
-- private acceptance and hard-validation result;
-- skill changes and why each is general;
+- per-round agent reports;
+- installed tests and why each was selected;
+- coder first-pass failures and self-repair path;
+- reviewer correctness and test-integrity findings;
+- skill edits and why they are general;
+- gates passed or failed;
 - unresolved findings;
 - recommendation: stop, another round, or escalate to code/kit changes.
 
 ## File Map
 
-- `.codex/agents/tester.toml`: validation design and acceptance.
-- `.codex/agents/novice-coder.toml`: first-time skill user implementation.
-- `.codex/agents/code-reviewer.toml`: independent correctness review.
-- `.codex/agents/skill-diagnoser.toml`: round evidence taxonomy.
-- `.codex/agents/skill-writer.toml`: general-first skill edits.
-- `.codex/agents/writing-supervisor.toml`: writing and generality gate.
+- `.codex/agents/test-generator.toml`: select and install target-skill tests.
+- `.codex/agents/coder.toml`: implement task and pass installed tests.
+- `.codex/agents/code-reviewer.toml`: review code, tests, and edit resolution.
+- `.codex/agents/skill-editor.toml`: update target skill memory.
+- `.codex/agents/writing-supervisor.toml`: gate generic writing and tests.
