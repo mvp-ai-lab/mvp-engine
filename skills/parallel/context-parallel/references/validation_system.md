@@ -62,7 +62,9 @@ When a mechanism reference applies, connect it to executable validation:
 
 - packed attention topology:
   `assert_packed_topology_matches_flattened_qkv(...)` using metadata and the
-  actual Q/K/V length observed at the attention boundary;
+  actual Q/K/V length observed at the attention boundary, or
+  `assert_ulysses_pregather_topology_matches_global_qkv(...)` at a pre-Ulysses
+  local Q/K/V boundary;
 - VLM or model-family media ownership:
   `MODEL_FAMILY_SEQUENCE_FIELDS`,
   `MODEL_FAMILY_HELPER_NAMES`,

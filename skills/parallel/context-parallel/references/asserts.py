@@ -165,6 +165,29 @@ def assert_packed_topology_matches_flattened_qkv(cu_seqlens, qkv_length: int, *,
     )
 
 
+def assert_ulysses_pregather_topology_matches_global_qkv(
+    cu_seqlens,
+    local_qkv_length: int,
+    context_size: int,
+    *,
+    name: str = "cu_seqlens",
+) -> None:
+    """Verify global packed topology at a pre-Ulysses local Q/K/V boundary.
+
+    Use this only before the Ulysses all-to-all gathers local sequence shards.
+    At the actual attention kernel boundary, prefer
+    assert_packed_topology_matches_flattened_qkv(...).
+    """
+    assert int(context_size) > 1, "context_size must be active when validating pre-Ulysses local Q/K/V."
+    assert int(local_qkv_length) > 0, "local_qkv_length must be positive."
+    expected_global_length = int(local_qkv_length) * int(context_size)
+    assert_packed_topology_matches_flattened_qkv(
+        cu_seqlens,
+        expected_global_length,
+        name=name,
+    )
+
+
 def assert_attention_dispatch_bound(model, *, class_names=None, probe=None) -> None:
     """Verify attention dispatch reaches a CP-compatible path.
 
@@ -304,10 +327,15 @@ def assert_attention_dispatch_contract(model_files: list[Path], test_files: list
 def assert_packed_topology_contract(paths: list[Path], test_files: list[Path]) -> None:
     if not any(_source_uses_name_like(path, PACKED_TOPOLOGY_MARKERS) for path in paths):
         return
-    has_runtime_check = _files_call_executable_assertion(test_files, "assert_packed_topology_matches_flattened_qkv")
-    assert has_runtime_check, (
+    has_kernel_check = _files_call_executable_assertion(test_files, "assert_packed_topology_matches_flattened_qkv")
+    has_pregather_check = _files_call_executable_assertion(
+        test_files,
+        "assert_ulysses_pregather_topology_matches_global_qkv",
+    )
+    assert has_kernel_check or has_pregather_check, (
         "Recipe builds packed/varlen attention metadata. Add a contract/smoke call to "
-        "assert_packed_topology_matches_flattened_qkv(...) using metadata and the actual attention Q/K/V length."
+        "assert_packed_topology_matches_flattened_qkv(...) at the attention kernel boundary, or "
+        "assert_ulysses_pregather_topology_matches_global_qkv(...) at a pre-Ulysses local Q/K/V boundary."
     )
 
 

@@ -21,6 +21,9 @@ slicing, media ownership, or parity artifact format.
   length for the attention path being checked.
 - If a wrapper gathers Q/K/V before attention, validate the post-gather length,
   not only the pre-gather local length.
+- If the only observable point is pre-Ulysses local Q/K/V, validate the global
+  length as `local_qkv_length * context_size`; do not compare global
+  `cu_seq_lens*[-1]` to the bare local length.
 - If the cheap contract layer cannot observe Q/K/V tensors without running the
   model, put this check in a smoke hook or parity runner. Do not replace it with
   source-marker strings.
@@ -32,8 +35,11 @@ slicing, media ownership, or parity artifact format.
 Use `assert_packed_topology_matches_flattened_qkv(...)` from
 `references/asserts.py` in a recipe-local contract or smoke test. Call it at the
 point where the `cu_seq_lens*` metadata and the actual flattened Q/K/V length
-are both available. If the tensors are available only during real execution,
-move this assertion into smoke/parity validation.
+are both available. Use
+`assert_ulysses_pregather_topology_matches_global_qkv(...)` only at a
+pre-Ulysses local Q/K/V boundary where the runtime will all-to-all into global
+sequence length before the attention kernel. If the tensors are available only
+during real execution, move this assertion into smoke/parity validation.
 
 ## Validation Targets
 
