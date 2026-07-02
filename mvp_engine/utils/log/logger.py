@@ -15,7 +15,7 @@ from typing import List, Mapping, Optional, Union
 import torch
 import torch.distributed as dist
 
-from mvp_engine.distributed.utils import get_world_size
+from mvp_engine.distributed.utils import get_local_rank, get_world_size
 from mvp_engine.utils.log.backend.backend import Backend
 from mvp_engine.utils.log.metric import MetricAggregator
 
@@ -61,14 +61,24 @@ class Logger:
         accumulation_size: int = 20,
         level: LogLevel = LogLevel.INFO,
     ) -> None:
-        if get_world_size() > 1:
-            os.environ["GLOO_LOG_LEVEL"] = "ERROR"
-            gloo_group = dist.new_group(backend="gloo")
-        else:
-            gloo_group = None
+        dist_group: Optional[dist.ProcessGroup] = None
+        dist_device: Union[torch.device, str, None] = None
+        if get_world_size() > 1 and dist.is_available() and dist.is_initialized():
+            backend = str(dist.get_backend()).lower()
+            if backend == "nccl":
+                os.environ["GLOO_LOG_LEVEL"] = "ERROR"
+                dist_group = dist.new_group(backend="gloo")
+                dist_device = torch.device("cpu")
+            elif backend == "hccl":
+                dist_group = dist.group.WORLD
+                dist_device = f"npu:{get_local_rank()}"
+            else:
+                dist_group = dist.group.WORLD
+                dist_device = torch.device("cpu")
 
         self.metrics = MetricAggregator(
-            dist_group=gloo_group,
+            dist_group=dist_group,
+            dist_device=dist_device,
             default_interval=interval,
             default_accumulation_size=accumulation_size,
         )

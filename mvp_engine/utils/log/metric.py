@@ -15,6 +15,9 @@ class MetricEntry(TypedDict):
     update_count: int
 
 
+MetricDevice = Union[torch.device, str]
+
+
 class Metric:
     """Collect scalar values and compute aggregated statistics."""
 
@@ -24,6 +27,7 @@ class Metric:
         distributed: bool = False,
         support_nan: bool = True,
         dist_group: Optional[dist.ProcessGroup] = None,
+        dist_device: Optional[MetricDevice] = None,
     ) -> None:
         """Initialize a metric buffer and aggregation settings.
 
@@ -32,12 +36,14 @@ class Metric:
             distributed: Whether to all-reduce across a process group.
             support_nan: If False, drop NaN updates and reuse last value.
             dist_group: Process group used when ``distributed`` is True.
+            dist_device: Device used to allocate tensors for distributed reductions.
         """
         self._buffer: List[Optional[Union[float, str]]] = []
         self._accumulation_size = accumulation_size
         self._distributed = distributed
         self._support_nan = support_nan
         self._dist_group = dist_group
+        self._dist_device = dist_device
         self._is_string = False
 
     def update(self, value: Optional[Union[int, float, str, torch.Tensor]]) -> None:
@@ -75,6 +81,13 @@ class Metric:
         slice_vals = self._buffer[-min(len(self._buffer), self._accumulation_size) :]
         return [v for v in slice_vals if v is not None]
 
+    def _tensor(self, data: object, *, dtype: torch.dtype) -> torch.Tensor:
+        """Create a reduction tensor on the configured distributed device."""
+        kwargs = {"dtype": dtype}
+        if self._dist_device is not None:
+            kwargs["device"] = self._dist_device
+        return torch.tensor(data, **kwargs)
+
     def mean(self) -> Union[float, str]:
         """Compute the (distributed) mean, or last value when in string mode."""
         collected = self._collect()
@@ -85,8 +98,8 @@ class Metric:
         if self._is_string:
             return collected[-1]
 
-        values = torch.tensor(collected, dtype=torch.float64)
-        count = torch.tensor([values.numel()], dtype=torch.float64)
+        values = self._tensor(collected, dtype=torch.float32)
+        count = self._tensor([values.numel()], dtype=torch.float32)
         total = values.sum()
 
         if self._distributed and self._dist_group is not None:
@@ -105,13 +118,8 @@ class Metric:
         if self._is_string:
             return collected[-1]
 
-        if torch.cuda.is_available():
-            with torch.cuda.stream(torch.cuda.Stream()):
-                values = torch.tensor(collected, dtype=torch.float32).cuda()
-                total = values.sum()
-        else:
-            values = torch.tensor(collected, dtype=torch.float32)
-            total = values.sum()
+        values = self._tensor(collected, dtype=torch.float32)
+        total = values.sum()
 
         if self._distributed and self._dist_group is not None:
             dist.all_reduce(total, group=self._dist_group)
@@ -125,6 +133,7 @@ class MetricAggregator:
     def __init__(
         self,
         dist_group: Optional[dist.ProcessGroup] = None,
+        dist_device: Optional[MetricDevice] = None,
         default_interval: int = 20,
         default_accumulation_size: int = 20,
     ) -> None:
@@ -132,10 +141,12 @@ class MetricAggregator:
 
         Args:
             dist_group: Process group used for distributed reductions.
+            dist_device: Device used to allocate tensors for distributed reductions.
             default_interval: Fallback interval for collection cadence.
         """
         self._metrics: Dict[str, MetricEntry] = {}
         self._dist_group = dist_group
+        self._dist_device = dist_device
         self._default_interval = default_interval
         self._default_accumulation_size = default_accumulation_size
 
@@ -165,6 +176,7 @@ class MetricAggregator:
                 distributed=dist.is_initialized() if distributed is None else distributed,
                 support_nan=support_nan,
                 dist_group=self._dist_group,
+                dist_device=self._dist_device,
             ),
             "interval": interval or self._default_interval,
             "update_count": 0,
