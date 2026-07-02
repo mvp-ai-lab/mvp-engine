@@ -101,11 +101,13 @@ For codex/chatgpt/gemini/claude etc:
   - `tests/test_parity.py` or `tests/skills/<skill-id>/test_<impact>.py`: optional real metric/impact validation.
 - Create `tests/test_structure.py` and `tests/test_smoke.py` with new recipes when tests are requested. Add contract or parity/impact tests only when the task or skill needs those layers.
 - If tests are missing, use the current files under `tests/templates`.
-- Keep layer boundaries strict: structure must not prove runtime behavior, contract must not run training, smoke must not claim parity or performance impact, and blocked parity artifacts are not correctness passes.
-- Parity/impact metric collection should be non-invasive by default:
+- Keep layer boundaries strict: structure must not prove runtime behavior, contract must not run training, smoke must not claim parity or performance impact, and blocked/not-run parity variants are not correctness passes.
+- Parity/impact evidence collection should be non-invasive by default:
   use recipe-local runners, smoke hooks, method wrappers, or generic observation
-  surfaces before changing production recipe engine/model code. Do not add
-  skill-specific metrics logic to production code solely for tests.
+  surfaces before changing production recipe engine/model code. `test_parity.py`
+  should run the real variants, collect evidence under shared test output, and
+  compare expected relationships. Do not add skill-specific evidence logic to
+  production code solely for tests.
 
 ## Git Rules
 

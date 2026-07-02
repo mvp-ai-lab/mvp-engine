@@ -15,6 +15,46 @@ minimal adapter glue and fill documented knobs, but do not invent one-off
 invariant tests outside the catalog. If an important invariant has no catalog
 test, report it as missing_catalog_test.
 
+For repository recipe structure tests, use the fixed sections file, config, and
+engine. Install skill-specific structure assertions under
+tests/skills/<skill-id>/structure/<section>.py. Keep semantic invariants such as
+dataflow, backend validity, optimizer order, and runtime behavior in contract,
+smoke, parity, or impact tests instead of structure.
+When writing structure assertions, use structure_assertion metadata when
+available. Do not put the section in the decorator; the runner supplies it.
+
+For contract tests, install selected modules under
+tests/skills/<skill-id>/contract/*.py. The repository contract runner loads
+every module in that directory and runs module-defined assert_* functions. Do
+not add alternate test_contract(recipe_root) functions or required-assertion
+lists.
+Contract assertions are fast recipe-context checks over files, config, source,
+and AST. Do not give them runtime parameters such as engine, model, tensors, or
+probe results.
+
+If an invariant needs runtime observation, install the appropriate smoke hook or
+smoke test from the target skill catalog. Do not create a contract assertion
+that only checks whether a smoke file or runtime helper is present. If the
+catalog lacks the required runnable smoke phase assertion, report
+missing_catalog_test.
+Install selected smoke catalog modules under
+tests/skills/<skill-id>/smoke/*.py, not in asserts.py. Smoke modules must expose
+assert_<phase>_start or assert_<phase>_end functions for the repository smoke
+runner, and should use smoke_assertion metadata when available. Fill documented
+module settings, extractors, probes, and wrapper targets so runtime evidence is
+observed at the real boundary. Ensure the recipe smoke test uses the repository
+smoke template or load_recipe_skill_smoke_asserts(...).
+
+For parity or impact tests, install selected catalog modules under
+tests/skills/<skill-id>/parity/*.py, not in asserts.py or smoke modules. Parity
+modules must define parity_variants(ctx) for the real run variants and
+parity_probes(ctx) for ParityProbe instances. Probes should use parity_probe
+metadata and implement inject(...), collect(...), and assert_expected(ctx).
+Fill variant configs, evidence collectors or observer hooks, relationship
+comparison logic, and resource policy. Ensure the recipe parity test uses the
+repository run-based parity template or
+load_recipe_skill_parity_modules(...).
+
 Tests must give useful feedback to the coder. Keep activation conditions,
 resource needs, commands, and failure meanings visible in the installed tests or
 adjacent docs. Encode invariants, not demo diffs.

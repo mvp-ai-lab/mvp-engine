@@ -1,68 +1,73 @@
 """Contract tests for a recipe.
 
 Copy this file to ``recipes/<recipe>/tests/test_contract.py`` when a skill needs
-fast semantic validation beyond structure. Keep recipe-specific skill assertions
-under ``recipes/<recipe>/tests/skills/<skill-id>/asserts.py``.
+fast semantic validation beyond structure. Keep recipe-specific skill contract
+modules under ``recipes/<recipe>/tests/skills/<skill-id>/contract/*.py``.
 
 Layer boundary:
 - Allowed: skill-specific AST/source/config/dataflow checks, executable binding
-  evidence, recipe-local knobs, and hook/entrypoint availability.
+  evidence, recipe-local test settings, and hook/entrypoint availability.
 - Forbidden: ``engine.train()``, accelerator/resource requirements, numerical
   parity, memory, throughput, or quality claims. Put those in smoke or
   impact/parity tests.
 """
 
-import inspect
+import importlib
 from pathlib import Path
 
 import pytest
 
-from mvp_engine.testing.utils import load_recipe_skill_asserts
+from mvp_engine.testing.contract import (
+    ContractContext,
+    contract_assertions_from_module,
+    run_contract_assertion,
+)
+from mvp_engine.testing.utils import load_recipe_skill_contract_modules
 
-# Optional: list contract assertion function names that must be provided by at
-# least one recipe-local skill assertion module.
-REQUIRED_CONTRACT_ASSERTIONS: tuple[str, ...] = ()
+RECIPE_IMPORT_PATH = "recipes.<recipe_name>"
+CONFIG_SCHEMA_MODULE = f"{RECIPE_IMPORT_PATH}.configs.schema"
+CONFIG_CLASS_NAME = "<RecipeConfigClass>"
 
 
 def _recipe_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def _call_assertion(assertion, **payload) -> None:
-    signature = inspect.signature(assertion)
-    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
-        assertion(**payload)
-        return
-    assertion(**{name: payload[name] for name in signature.parameters if name in payload})
+def _load_config_class():
+    module = importlib.import_module(CONFIG_SCHEMA_MODULE)
+    return getattr(module, CONFIG_CLASS_NAME)
 
 
 def test_skill_contracts():
-    """Run recipe-local semantic contract assertions.
+    """Run recipe-local semantic contract modules.
 
-    Skill assertion modules may define ``test_contract(recipe_root)`` or any
-    function listed in ``REQUIRED_CONTRACT_ASSERTIONS``. These assertions should
-    prove the implementation contract cheaply, for example that helper outputs
-    feed the downstream path or that patched callables are actually bound.
+    Each skill contract module can define one or more assertion functions with
+    this signature:
+
+    ``def assert_something(ctx: ContractContext) -> None``.
+
+    The runner wraps every failure with assertion metadata from
+    ``@contract_assertion(...)`` so the coder sees what failed, why it matters,
+    and how to repair it.
     """
     recipe_root = _recipe_root()
-    skill_asserts = load_recipe_skill_asserts(recipe_root)
-    missing_required = set(REQUIRED_CONTRACT_ASSERTIONS)
+    config_class = _load_config_class()
     ran_assertion = False
 
-    for asserts_module in skill_asserts:
-        contract_assertion = getattr(asserts_module, "test_contract", None)
-        if callable(contract_assertion):
-            _call_assertion(contract_assertion, recipe_root=recipe_root)
+    for contract_module in load_recipe_skill_contract_modules(recipe_root):
+        skill_id = Path(contract_module.__file__).resolve().parents[1].name
+        ctx = ContractContext(
+            recipe_root=recipe_root,
+            skill_id=skill_id,
+            asserts_module=contract_module,
+            config_class=config_class,
+        )
+        assertions = contract_assertions_from_module(contract_module)
+        assert assertions, f"{contract_module.__name__} must define at least one assert_* function."
+
+        for assertion in assertions:
+            run_contract_assertion(assertion, ctx)
             ran_assertion = True
 
-        for assertion_name in tuple(missing_required):
-            assertion = getattr(asserts_module, assertion_name, None)
-            if not callable(assertion):
-                continue
-            _call_assertion(assertion, recipe_root=recipe_root)
-            missing_required.remove(assertion_name)
-            ran_assertion = True
-
-    assert not missing_required, f"Missing required contract assertions: {sorted(missing_required)}."
     if not ran_assertion:
         pytest.skip("No recipe-local skill contract assertions registered.")

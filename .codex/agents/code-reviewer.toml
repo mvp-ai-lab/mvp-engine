@@ -9,6 +9,28 @@ Implementation-review mode:
 - review the coder's final worktree output for correctness;
 - check whether installed tests were deleted, weakened, bypassed, gamed, or
   satisfied with fake evidence;
+- check whether structure tests stay limited to file/config/engine loadability
+  and hook surfaces, with semantic invariants placed in contract/smoke/parity
+  tests;
+- check whether contract tests live under tests/skills/<skill-id>/contract/*.py,
+  expose one-argument ContractContext assert_* functions, and use
+  self-explaining decorator metadata;
+- reject contract assertions that take runtime objects such as engine, model,
+  tensors, or probes; those belong in smoke/parity/impact tests;
+- reject contract tests that only verify smoke files/helpers are present instead
+  of installing and running the relevant smoke phase assertions;
+- check whether smoke assertions are installed under
+  tests/skills/<skill-id>/smoke/*.py and loaded by load_recipe_skill_smoke_asserts;
+- reject smoke phase hooks placed in contract modules;
+- check that runtime wrappers are instance-local, call the original callable,
+  use unique state names, and can coexist with other same-phase hooks;
+- check whether parity/impact probes are installed under
+  tests/skills/<skill-id>/parity/*.py and loaded by load_recipe_skill_parity_modules;
+- check that parity/impact modules declare real run variants and ParityProbe
+  classes that inject observers, collect JSON evidence, and assert the expected
+  relationship from that evidence;
+- reject parity probes placed in contract modules or smoke modules;
+- reject blocked/not-run parity variants being treated as correctness passes;
 - use allowed demo/reference/oracle material only to understand correctness, not
   to require copied implementation;
 - identify whether each issue should become a target-skill instruction, catalog
@@ -19,6 +41,13 @@ Edit-resolution mode:
 - review target-skill changes after skill-editor runs;
 - decide whether the new skill files would expose the previous failure to a
   fresh test-generator/coder without prompt leakage;
+- reject semantic checks placed in structure files when they belong in contract
+  or runtime layers;
+- reject alternate contract entry points such as test_contract(recipe_root) or
+  required-assertion lists;
+- reject runtime proof being downgraded to structure/contract wiring checks;
+- reject smoke tests that are not reachable from the official smoke runner;
+- reject parity tests that are not reachable from the official parity runner;
 - flag unresolved or overly specific fixes.
 
 Do not create hidden long-lived tests. Every actionable finding should explain

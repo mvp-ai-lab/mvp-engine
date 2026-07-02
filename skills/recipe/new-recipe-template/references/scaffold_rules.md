@@ -110,12 +110,13 @@ In `test_contract.py`, keep checks fast and semantic: AST/source/config/dataflow
 invariants, executable binding evidence, and recipe-local skill contracts. Do
 not call `engine.train()` or require accelerator resources.
 
-In `test_parity.py`, validate metrics from real runs. Blocked/not-run artifacts
-are unresolved states, not correctness passes.
+In `test_parity.py`, run real variants, collect evidence, and compare expected
+relationships. Blocked/not-run variants are unresolved states, not correctness
+passes.
 
-Generate parity artifacts with recipe-local test runners that use existing
-hooks, method wrappers, or generic observation surfaces. Do not modify
-production recipe engine/model code only to collect parity metrics.
+Generate parity evidence with recipe-local test runners that use existing hooks,
+method wrappers, or generic observation surfaces. Do not modify production
+recipe engine/model code only to collect parity evidence.
 
 ## Validation
 

@@ -1,29 +1,19 @@
-"""Assertions for the OpenBee model-compile skill."""
+"""Structure assertions for OpenBee model-compile engine wiring."""
 
 import ast
 import inspect
 import textwrap
 
-from omegaconf import OmegaConf
-
 from mvp_engine.kit.mllm import MLLMModelKit
+from mvp_engine.testing.structure import structure_assertion
 
 
-def test_config_structure(config: OmegaConf):
-    """Test that the recipe config exposes supported torch.compile options."""
-    assert config.model.compile is not None, "Config must have a 'model.compile' section."
-    assert config.model.compile.enabled in [True, False], "model.compile.enabled must be a bool."
-    assert config.model.compile.backend in ["inductor", "aot_eager", "eager"], (
-        "Compile backend must be 'inductor', 'aot_eager', or 'eager'."
-    )
-    assert config.model.compile.mode in [
-        "default",
-        "reduce-overhead",
-        "max-autotune",
-        "max-autotune-no-cudagraphs",
-    ], "Compile mode must be a supported torch.compile mode."
-
-
+@structure_assertion(
+    id="model_compile.engine",
+    checks="Engine prepares model compile through the shared model kit.",
+    failure_means="The recipe may expose compile config but never apply it during model setup.",
+    repair="Route config.model.compile fields into self.model_kit.apply_model_compile(...).",
+)
 def test_engine_structure(engine_class: object):
     """Test that the engine prepares model compile through the model kit."""
     prepare_source = textwrap.dedent(inspect.getsource(engine_class.prepare_model))

@@ -46,6 +46,57 @@ Expect every target skill to grow toward this structure:
   how failures guide repair.
 - scaffolds/templates: optional glue for installing tests into recipes.
 
+For repository recipe tests, keep layer identity explicit:
+
+- structure tests use the fixed runner sections `file`, `config`, and `engine`;
+- skill-specific structure assertions live in section files such as
+  `tests/skills/<skill-id>/structure/file.py`,
+  `tests/skills/<skill-id>/structure/config.py`, and
+  `tests/skills/<skill-id>/structure/engine.py`;
+- structure assertions check only file surfaces, config parse/field exposure,
+  imports, registry, abstract method coverage, and hook presence;
+- structure assertions may use `@structure_assertion(...)` metadata; the runner
+  injects the active section (`file`, `config`, or `engine`) into failure
+  output, so do not duplicate section in the decorator;
+- semantic skill requirements belong in contract modules under
+  `tests/skills/<skill-id>/contract/*.py` and the repository contract runner;
+- contract modules expose one or more module-defined `assert_*` functions with
+  signature `assert_xxx(ctx)`;
+- contract assertions attach failure context with a decorator, so pytest errors
+  include what the assertion checks, what failure means, repair direction, and
+  the specific failed assert message;
+- contract assertions use fast recipe context such as files, config, source, and
+  AST. They do not accept runtime objects such as engine, model, tensors, or
+  probes;
+- smoke tests use the repository smoke runner and skill-specific phase
+  assertion modules under `tests/skills/<skill-id>/smoke/*.py`;
+- smoke assertion modules expose `assert_<phase>_start` or
+  `assert_<phase>_end` functions for engine phases such as `before_train`,
+  `forward_step`, `optimizer_step`, and `after_train`;
+- smoke assertions may use `@smoke_assertion(...)` metadata so runtime failures
+  explain the observed boundary, failure meaning, and repair direction;
+- smoke assertions may wrap runtime methods such as `model.forward` or
+  attention `forward` instance-locally to collect real evidence. Wrappers must
+  chain to the original callable, use unique state names, and coexist with other
+  phase assertions;
+- parity and impact tests use repository parity runners and skill-specific
+  assertion modules under `tests/skills/<skill-id>/parity/*.py`;
+- parity modules use `parity_variants(ctx)` to declare the real run variants
+  and `parity_probes(ctx)` to return `ParityProbe` instances;
+- parity probes may use `@parity_probe(...)` metadata so expected
+  relationship failures explain what variants were compared, what should stay
+  equivalent, what should change directionally, why it matters, and how to
+  repair;
+- parity runs two or more real variants, records per-rank JSON evidence under
+  shared test output, and validates the expected relationship between those
+  evidence objects. Evidence may be numeric measurements, text, tokens, topology,
+  traces, file manifests, or nested combinations. A blocked/not-run parity run
+  is unresolved;
+- smoke, parity, impact, and resource-backed validation stay in their own test
+  layers. Structure and contract may describe that runtime proof is required,
+  but must not replace it with a test that only checks whether a smoke hook
+  exists.
+
 Each catalog test should declare:
 
 - invariant checked;
@@ -78,9 +129,8 @@ For each round:
 
 1. Freeze the baseline code, target skill revision, user task, optional oracle,
    round budget, and stop criteria.
-2. Create a fresh git worktree on a shared filesystem, not under `/tmp`.
-   Prefer:
-   `<main-parent>/.skill-usability-worktrees/<repo-name>/<round-id>`.
+2. Create a fresh git worktree in a repository-adjacent shared directory that
+   compute workers can also access. Do not use a local-only temporary directory.
 3. Link required local resources into the worktree. Do not copy large or mutable
    resources. Link instruction files such as `CUSTOM.md`, data directories,
    model/cache directories, credential mounts, scheduler paths, and any resource
@@ -115,6 +165,39 @@ It installs all applicable target-skill tests into the recipe/worktree test
 surface. It may write recipe-local glue or fill documented knobs, but it should
 not invent one-off invariant tests outside the catalog. If an obvious necessary
 test is missing from the catalog, it reports `missing_catalog_test`.
+
+When installing structure tests, keep the repository's fixed `file`, `config`,
+and `engine` sections. Put structure-only assertions in
+`tests/skills/<skill-id>/structure/<section>.py`. Do not put semantic checks
+such as dataflow, backend validity, optimizer order, or runtime behavior in
+structure; select or create contract/smoke/parity catalog tests for those.
+
+When installing contract tests, create
+`tests/skills/<skill-id>/contract/*.py` modules. The repository contract runner
+loads every module in that directory and runs module-defined `assert_*`
+functions. Every contract assertion must accept one `ContractContext` argument
+and should use decorator metadata for self-explaining failures.
+
+When an invariant needs runtime observation, install the relevant smoke hook and
+smoke command from the target skill catalog. Do not create a contract assertion
+whose only purpose is to check that a smoke file or runtime helper is present.
+If the catalog has no runnable smoke phase assertion, report
+`missing_catalog_test`.
+
+When installing smoke tests, use the repository `test_smoke.py` template or
+recipe equivalent that calls `load_recipe_skill_smoke_asserts(...)`. Copy
+selected target-skill smoke catalog modules into
+`tests/skills/<skill-id>/smoke/*.py`, fill their documented knobs, extractors,
+or probes, and keep their `@smoke_assertion(...)` metadata. Do not put smoke
+phase functions in `asserts.py`; `asserts.py` is for contract pipeline only.
+
+When installing parity or impact tests, use the repository `test_parity.py`
+template or recipe equivalent that calls `load_recipe_skill_parity_modules(...)`.
+Copy selected target-skill parity catalog modules into
+`tests/skills/<skill-id>/parity/*.py`, fill their `parity_variants(ctx)`
+variant configs, evidence collectors or observer hooks, relationship comparator
+functions, resource policy, and keep their `@parity_probe(...)` metadata.
+Do not put parity probes in `asserts.py` or smoke modules.
 
 Installed tests are the feedback mechanism for the coder. They may include
 structure, contract, smoke, parity, impact, or resource-backed tests. If a test

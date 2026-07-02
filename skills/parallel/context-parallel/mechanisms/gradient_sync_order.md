@@ -14,16 +14,17 @@ parity artifact format.
 - `sync_cp_grads(model)` runs before clipping and optimizer step.
 - No second independent TP/CP sync path updates the same parameter.
 
-## Public Validation
+## Test Catalog
 
 - Structure tests may confirm `sync_cp_grads` is imported.
 - Contract tests must assert relative order inside `optimizer_step`.
 - Smoke hooks should verify `_cp_grad_sync` exists when CP grad sync is enabled.
 
-## Assertion Hooks
+## Catalog Test
 
-Use `assert_optimizer_order_contract(...)` for AST-based ordering inside
-`optimizer_step`, and `assert_before_train_end(...)` in smoke tests to check that
+Enable `tests/contract/gradient_sync_order.py`. Use
+`assert_optimizer_order_contract(...)` for AST-based ordering inside
+`optimizer_step`, and enable `tests/smoke/hooks/gradient_sync.py` to check that
 the runtime attached CP gradient sync when enabled.
 
 ## Validation Targets

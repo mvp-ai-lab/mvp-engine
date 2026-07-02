@@ -22,7 +22,7 @@ from mvp_engine.testing.utils import (
     distributed_env,
     find_free_port,
     inject_engine_assert_hooks,
-    load_recipe_skill_asserts,
+    load_recipe_skill_smoke_asserts,
     load_smoke_test_config,
 )
 
@@ -63,7 +63,7 @@ def smoke_process(
             )
 
             engine = ENGINE_REGISTRY.get(config.engine)(config)
-            inject_engine_assert_hooks(engine, load_recipe_skill_asserts(recipe_root))
+            inject_engine_assert_hooks(engine, load_recipe_skill_smoke_asserts(recipe_root))
             engine.train()
 
         result_queue.put((rank, True, ""))

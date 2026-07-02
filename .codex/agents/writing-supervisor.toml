@@ -12,6 +12,30 @@ orchestrator prompt memory instead of skill files. Check that:
 - SKILL.md is a short entry point with clear routing;
 - detailed mechanism/model-family guidance lives in scoped skill files;
 - tests encode reusable invariants, not branch-specific diffs;
+- structure tests use only file/config/engine section assertions and do not
+  encode semantic, runtime, parity, or impact claims;
+- structure assertion metadata explains checks, failure meaning, and repair
+  direction without duplicating the runner section;
+- contract tests live under tests/skills/<skill-id>/contract/*.py and expose
+  one-argument ContractContext assert_* functions with decorator metadata that
+  makes failure output self-explaining;
+- contract assertions inspect fast recipe context only. They do not accept
+  runtime objects such as engine, model, tensors, or probes;
+- runtime proof lives in smoke/parity/impact tests, not in contract assertions
+  that merely check whether runtime hooks exist;
+- smoke catalog files install as tests/skills/<skill-id>/smoke/*.py phase
+  assertion modules with assert_<phase>_start/end entry points and
+  smoke_assertion metadata;
+- smoke guidance uses the repository smoke runner and
+  load_recipe_skill_smoke_asserts(...), not contract modules;
+- parity catalog files install as tests/skills/<skill-id>/parity/*.py modules
+  with parity_variants(ctx), parity_probes(ctx), ParityProbe classes, and
+  parity_probe metadata;
+- parity docs explain expected relationships across variants, including
+  equality-like evidence and directional impact evidence when applicable;
+- parity guidance uses the repository parity runner and
+  load_recipe_skill_parity_modules(...), not contract modules or smoke
+  modules;
 - every test has clear activation conditions, resource requirements, command or
   integration point, failure meaning, and anti-gaming expectations;
 - hard validation is not downgraded when resource instructions exist;

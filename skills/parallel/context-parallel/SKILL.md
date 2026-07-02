@@ -2,7 +2,8 @@
 name: context-parallel
 description: Add, review, update, and validate recipe-local context-parallel
   training using mvp-engine's context mesh, Ulysses attention, CPKit sequence
-  specs, model-family CP helpers, and explicit CP gradient synchronization.
+  specs, model-family CP helpers, explicit CP gradient synchronization, and the
+  bundled context-parallel test catalog.
 ---
 
 # Context Parallel
@@ -18,13 +19,14 @@ A correct CP implementation must:
 - split dense token and model-family fields only with explicit ownership;
 - route attention through CP-compatible runtime metadata or dispatch;
 - preserve label, position, packing, auxiliary hidden, and gradient semantics;
-- validate public invariants before claiming correctness.
+- install and pass the applicable tests from this skill's test catalog before
+  claiming correctness.
 
 Use this skill as the workflow entry point. Read `runtime/contract.md` for
-stable CP runtime facts, then read only the mechanism or validation files that
-match the recipe. Do not add one mechanism file per model; encode
-model-specific details in the recipe-local implementation or recipe-local
-validation knobs.
+stable CP runtime facts. Then let the test-generator read `tests/index.md`,
+select the applicable test catalog files, and install those tests into the
+target recipe before coding starts. Do not add one mechanism file per model;
+encode model-specific details in recipe-local code or recipe-local test knobs.
 
 ## File Roles
 
@@ -33,10 +35,11 @@ validation knobs.
   apply before any model-family pattern.
 - `mechanisms/*.md`: optional mechanism contracts; read only when that
   mechanism appears in the recipe.
-- `validation/system.md`: test-layer boundaries and public
-  validation workflow.
-- `validation/asserts.py`: canonical executable assertion template copied into
-  recipe-local tests.
+- `tests/index.md`: test catalog routing for test-generator.
+- `tests/**/*.py`: executable tests/assertions with metadata and guidance in
+  module/function docstrings.
+- `tests/**/*.py.template`: recipe-local scaffolds such as contract pipeline
+  setup. Use repository smoke/parity templates for those runners.
 
 ## Required Inputs
 
@@ -59,23 +62,41 @@ derived from the repository or user request.
 
 ## Workflow
 
-### 1. Install Public Validation
+### 1. Install Tests First
 
-Before large code edits, create the recipe-local validation surface:
+Before large code edits, create the recipe-local test surface:
 
-- copy `validation/asserts.py` to
-  `recipes/<recipe>/tests/skills/context-parallel/asserts.py` if missing;
-- keep that copied file as the canonical recipe-local CP assertion surface;
-- add `tests/test_contract.py` from `tests/templates/test_contract.py.template`
-  when semantic CP checks are needed;
-- fill recipe-local knobs in assertions, such as attention class names,
-  model-family field names, runtime probe hooks, and parity artifact paths;
-- enable the mechanism-specific assertion hooks named by the files you
-  read;
-- run the public tests on the baseline and confirm they fail for missing CP
-  behavior.
+- read `tests/index.md`;
+- select every applicable test file from `tests/structure`, `tests/contract`,
+  `tests/smoke`, and `tests/parity`;
+- copy selected structure files into
+  `recipes/<recipe>/tests/skills/context-parallel/structure/`;
+- copy selected `tests/contract/*.py` files into
+  `recipes/<recipe>/tests/skills/context-parallel/contract/`; the contract
+  runner loads those modules and runs their module-defined `assert_*` functions;
+- copy `tests/common.py` when selected contract modules import it;
+- copy selected `tests/smoke/hooks/*.py` files into
+  `recipes/<recipe>/tests/skills/context-parallel/smoke/`; the smoke runner
+  loads these modules and calls their `assert_<phase>_start/end` functions;
+- copy selected `tests/parity/*.py` files into
+  `recipes/<recipe>/tests/skills/context-parallel/parity/`; the parity runner
+  loads these modules, calls `parity_variants(ctx)`, runs each variant through
+  the real recipe flow, then calls `assert_expected(ctx)` on each configured
+  `ParityProbe` to compare collected evidence;
+- ensure the recipe uses the repository `tests/test_structure.py` and
+  `tests/test_contract.py` templates, plus
+  `tests/templates/test_smoke.py.template` when runtime proof is required and
+  `tests/templates/test_parity.py.template` when expected relationships across
+  run variants are claimed;
+- fill documented recipe-local knobs, such as attention class names, field
+  names, globs, runtime probes, smoke overrides, parity variant configs,
+  evidence collectors, and relationship comparators;
+- run the selected tests on the baseline and confirm they fail for missing CP
+  behavior unless the test only checks catalog installation.
 
-Public validation should check invariants, not expected diffs from a demo.
+Tests must check invariants, not expected diffs from a demo. Do not delete,
+weaken, skip, or satisfy tests with comments, marker strings, unused helpers, or
+synthetic evidence.
 
 ### 2. Route Supplemental Files
 
@@ -83,8 +104,8 @@ Read these default files for every CP task:
 
 - stable runtime and kit contracts:
   `runtime/contract.md`;
-- validation layer mechanics:
-  `validation/system.md`.
+- test catalog routing:
+  `tests/index.md`.
 
 Then read only the mechanism files that match the recipe:
 
@@ -99,12 +120,12 @@ Then read only the mechanism files that match the recipe:
 - custom optimizer step, gradient scaling, or clipping:
   `mechanisms/gradient_sync_order.md`;
 - real distributed correctness or impact claim:
-  `validation/runtime_parity.md`;
+  `tests/parity/parity_probe.py`;
 
 If a detail applies only to one recipe, keep it in that recipe. If it applies to
 a model family, encode it as a conditional pattern or recipe-local assertion
-knob. Promote only cross-recipe CP invariants to this file or
-`validation/asserts.py`.
+knob. Promote only cross-recipe CP invariants to this file or the bundled test
+catalog.
 
 ### 3. Configure Mesh And Backend
 
@@ -148,7 +169,7 @@ class <TopModelClass>(...):
 `parallelize_model(...)` reads this metadata when CP is active and routes
 matching attention modules through Ulysses. Class-level metadata is preferred,
 but recipe-local patchers may also bind `model.CP_MODULE_CONFIG` dynamically
-before `parallelize_model(...)`; public tests should recognize either pattern.
+before `parallelize_model(...)`; installed tests should recognize either pattern.
 If the installed model wraps or overrides attention dispatch, also validate the
 executable dispatch path with `mechanisms/custom_attention_dispatch.md`.
 
@@ -224,7 +245,7 @@ Order matters: unscale, token/global gradient rescale, CP gradient sync, clip,
 optimizer step. Keep CP sync in recipe engines that actually run CP, not shared
 base engines.
 
-## Validation
+## Test Catalog
 
 Use the repository's layered test system:
 
@@ -232,21 +253,28 @@ Use the repository's layered test system:
 - contract: cheap CP invariants such as specs, helper dataflow, bound patches,
   attention dispatch, and optimizer order;
 - smoke: one small CP-on runtime path;
-- parity/impact: real CP-off/CP-on loss, gradient, ownership, memory, or
-  throughput artifacts.
+- parity/impact: real CP-off/CP-on runs that validate expected
+  relationships. Loss, gradients, and ownership should be equivalent within
+  tolerance; declared memory or throughput impact should move in the expected
+  direction.
 
 If user or repository instructions provide accelerator/distributed resources,
 attempt hard smoke/parity validation. A blocked or not-run hard validation is
 unresolved, not a correctness pass.
 
-Generate parity metrics non-invasively by default: use recipe-local runners,
+Generate parity evidence non-invasively by default: use recipe-local runners,
 smoke hooks, method wrappers, or generic observation surfaces before changing
-production recipe engine/model code.
+production recipe engine/model code. The parity runner writes per-rank results
+under its configured output directory so spawned workers and the pytest parent
+compare the same files on shared storage. Evidence may be any JSON-serializable
+object: numbers, text, token lists, topology dictionaries, event traces, file
+manifests, or nested combinations of those. The selected parity assertion
+interprets that evidence.
 
-Use `validation/system.md` to map each mechanism file to the
-recipe knobs, executable probes, and assertion hooks that public tests should
-call. Do not force parity artifacts into structure or contract tests; check them
-only in parity/impact tests or when a recipe explicitly declares artifact paths.
+Use `tests/index.md` to map recipe mechanisms to catalog tests. Each selected
+test file carries its own metadata and usage guidance in docstrings. Do not
+force parity evidence into structure or contract tests; collect and compare it
+only in parity/impact tests.
 
 ## Output
 
@@ -258,8 +286,8 @@ Report:
 - fields covered by `CPSequenceSpec`;
 - model-family patch location and matched mechanism files;
 - where `sync_cp_grads(...)` runs;
-- public validation commands and results;
-- smoke/parity commands, artifacts, and results;
+- installed tests and results;
+- smoke/parity commands, collected evidence, and results;
 - unresolved blocked runtime validation, if any.
 
 ## File Map
@@ -267,8 +295,7 @@ Report:
 Default:
 
 - `runtime/contract.md`: stable CP runtime and kit contracts.
-- `validation/system.md`: validation layers and assertion placement.
-- `validation/asserts.py`: copy into recipe-local tests.
+- `tests/index.md`: test catalog routing.
 
 Conditional:
 
@@ -278,4 +305,15 @@ Conditional:
 - `mechanisms/auxiliary_hidden_layout.md`: auxiliary hidden tensors entering the
   LLM.
 - `mechanisms/gradient_sync_order.md`: custom optimizer or grad scaling.
-- `validation/runtime_parity.md`: hard distributed/parity validation.
+- `tests/structure/file.py`: CP-relevant recipe file surfaces.
+- `tests/structure/config.py`: CP config fields are present and inspectable.
+- `tests/structure/engine.py`: CP engine hook points are present.
+- `tests/contract/cp_config.py`: mesh/backend config contract.
+- `tests/contract/*.py`: cheap semantic CP invariants.
+- `tests/smoke/hooks/*.py`: runtime phase assertions loaded by smoke tests.
+- repository `tests/templates/test_smoke.py.template`: CP-on one-step runtime
+  path.
+- repository `tests/templates/test_parity.py.template`: run-based parity
+  runner.
+- `tests/parity/parity_probe.py`: hard CP-off/CP-on expected-relationship
+  validation.

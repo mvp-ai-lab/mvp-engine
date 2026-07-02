@@ -15,7 +15,7 @@ Q/K/V topology math, or gradient synchronization order.
 - The installed attention forward path reaches CP-compatible dispatch.
 - Metadata passed into dispatch matches the layout consumed by that dispatch.
 
-## Public Validation
+## Test Catalog
 
 - Contract tests must check executable binding or a runtime probe, not only the
   presence of class names or marker strings.
@@ -26,13 +26,16 @@ Q/K/V topology math, or gradient synchronization order.
 - Class-level monkeypatches are risky because they can leak across instances and
   should be rejected unless the recipe documents why they are isolated.
 
-## Assertion Hooks
+## Catalog Test
 
-Fill `CP_ATTENTION_CLASS_NAMES` in the recipe-local assertion copy. Use
-`assert_attention_dispatch_bound(...)` from a smoke hook or recipe-local probe
-when the model uses an external attention interface or wrapper that source
-inspection cannot prove. Dynamic `model.CP_MODULE_CONFIG` assignment is
-acceptable if the configured class names remain inspectable.
+Enable `tests/contract/attention_dispatch.py`. Fill
+`CP_ATTENTION_CLASS_NAMES` in the recipe-local copy. Also enable
+`tests/smoke/hooks/attention_dispatch.py` when the model uses an external
+attention interface or wrapper that source inspection cannot prove. Copy that
+file into the recipe-local `smoke/` assertion directory and fill its
+`CP_ATTENTION_CLASS_NAMES` and any required kwargs. Dynamic
+`model.CP_MODULE_CONFIG` assignment is acceptable if the configured class names
+remain inspectable.
 
 ## Validation Targets
 

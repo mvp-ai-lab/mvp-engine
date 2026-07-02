@@ -17,7 +17,7 @@ artifact format.
 - Split units must respect model-family boundaries such as merge groups,
   tubelets, frames, or audio windows.
 
-## Public Validation
+## Test Catalog
 
 - Contract tests must derive model-family fields from `CPSequenceSpec` and
   require matching model-side dataflow.
@@ -27,17 +27,14 @@ artifact format.
 - Marker strings, unused helper calls, debug assignments, and immediate inverse
   gather/scatter round trips do not count.
 
-## Assertion Hooks
+## Catalog Test
 
-Use `MODEL_FAMILY_SEQUENCE_FIELDS` in the recipe-local copy of
-`validation/asserts.py` when field names are not inferable from
-`CPSequenceSpec`. Put model-family helper names in
-`MODEL_FAMILY_HELPER_NAMES` instead of adding them to the generic helper set.
-Use `MODEL_FAMILY_NATIVE_LOCAL_FORWARD=True` only when a runtime validation
-proves the installed forward natively consumes CP-local fields. Use
-`assert_native_local_forward(...)` or declared parity/impact artifacts for that
-proof.
-The contract helpers
+Enable `tests/contract/model_family_ownership.py`. Fill
+`MODEL_FAMILY_SEQUENCE_FIELDS` in the recipe-local copy when field names are not
+inferable from `CPSequenceSpec`. Use `MODEL_FAMILY_NATIVE_LOCAL_FORWARD=True`
+only when a runtime validation proves the installed forward natively consumes
+CP-local fields. Enable `tests/smoke/hooks/model_family_ownership.py` or
+declared parity/impact artifacts for that proof. The contract helpers
 `assert_model_family_dataflow_contract(...)` and
 `assert_cp_helper_outputs_drive_dataflow(...)` enforce cheap source-level
 ownership checks.

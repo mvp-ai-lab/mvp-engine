@@ -15,7 +15,7 @@ slicing, model-family field ownership, or parity artifact format.
 - Padding is either isolated in topology or proven absent from Q/K/V.
 - Local metadata and post-Ulysses gathered metadata must not be mixed.
 
-## Public Validation
+## Test Catalog
 
 - Contract tests must assert that `cu_seq_lens*[-1]` matches the flattened Q/K/V
   length for the attention path being checked.
@@ -30,20 +30,20 @@ slicing, model-family field ownership, or parity artifact format.
 - When a cheap runtime probe can access Q/K/V shape and metadata in the same
   call, prefer that probe over source-only checks.
 
-## Assertion Hooks
+## Catalog Test
 
-Use `assert_packed_topology_matches_flattened_qkv(...)` from
-`validation/asserts.py` in a recipe-local contract or smoke test. Call it at the
-point where the `cu_seq_lens*` metadata and the actual flattened Q/K/V length
-are both available. Use
-`assert_ulysses_pregather_topology_matches_global_qkv(...)` only at a
-pre-Ulysses local Q/K/V boundary where the runtime will all-to-all into global
-sequence length before the attention kernel. If the tensors are available only
-during real execution, move this assertion into smoke/parity validation.
+Enable `tests/smoke/hooks/packed_topology.py` when only runtime attention calls
+can expose Q/K/V length. Copy it into the recipe-local `smoke/` assertion
+directory, fill `PACKED_TOPOLOGY_CLASS_NAMES`, and provide a
+`PACKED_TOPOLOGY_EXTRACTOR` that returns `cu_seqlens` and `qkv_length` from the
+real attention call. Use
+`assert_ulysses_pregather_topology_matches_global_qkv(...)` only inside that
+extractor for a pre-Ulysses local Q/K/V boundary where the runtime will
+all-to-all into global sequence length before the attention kernel.
 
 ## Validation Targets
 
 - CP-on loss differs while token slices reconstruct correctly.
 - FlashAttention errors mention varlen length or cumulative sequence mismatch.
-- The recipe passes public structure tests but reviewer finds local
+- The recipe passes catalog structure tests but reviewer finds local
   `cu_seq_lens` sent into gathered attention.

@@ -70,7 +70,7 @@ recipes/<recipe_name>/
 Use `tests/templates/test_structure.py.template` and
 `tests/templates/test_smoke.py.template` when creating baseline tests. Use
 `tests/templates/test_contract.py.template` for fast semantic skill contracts and
-`tests/templates/test_parity.py.template` for real impact/parity artifacts only
+`tests/templates/test_parity.py.template` for real impact/parity variant runs only
 when the recipe needs those layers.
 
 Read `references/scaffold_rules.md` before drafting files.
@@ -107,7 +107,7 @@ Review the scaffold without running tests:
 - tests were created from current repo templates when requested;
 - test layers stay within their boundaries: structure checks layout/config,
   contract checks cheap semantic invariants, smoke checks one-step runtime, and
-  parity/impact checks real metrics;
+  parity/impact checks real evidence;
 - no `mvp_engine/` changes were introduced.
 
 ### Hard Validation
