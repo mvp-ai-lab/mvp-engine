@@ -62,6 +62,19 @@ Smoke:
 - Use `tests/templates/test_smoke.py.template` for CP-on smoke, then configure
   `WORLD_SIZE`, `CONFIG_OVERRIDES`, smoke module settings, and recipe-local
   extractor/probe functions.
+- Keep smoke overrides minimal but internally consistent. For a one-step smoke,
+  set `optim.gradient_accumulation_steps=1` and set
+  `optim.global_batch_size` to
+  `data_parallel_world_size * data.batch_size * gradient_accumulation_steps`.
+  Do not leave a production global batch size that turns smoke into a long
+  accumulation run.
+- In `smoke/hooks/model_family_ownership.py`, put only fields that must appear
+  in the selected smoke sample in `MODEL_FAMILY_FIELDS`. Put valid-but-absent
+  fields, such as a video tensor in an image-only smoke sample, in
+  `OPTIONAL_MODEL_FAMILY_FIELDS`.
+- In `smoke/hooks/packed_topology.py`, an extractor may return either
+  `qkv_length` for a post-gather attention boundary, or `local_qkv_length` plus
+  `context_size` for a pre-Ulysses local-QKV boundary with global cu-seqlens.
 
 Parity:
 - Copy selected `parity/*.py` files into

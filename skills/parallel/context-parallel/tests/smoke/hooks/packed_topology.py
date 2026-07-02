@@ -79,6 +79,18 @@ def assert_forward_step_end(engine) -> None:
 
     for observation in observations:
         assert "extractor_error" not in observation, observation["extractor_error"]
+        if "local_qkv_length" in observation and "context_size" in observation:
+            assert_ulysses_pregather_topology_matches_global_qkv(
+                observation["cu_seqlens"],
+                int(observation["local_qkv_length"]),
+                int(observation["context_size"]),
+                name=str(observation.get("name", "cu_seqlens")),
+            )
+            continue
+        assert "qkv_length" in observation, (
+            "Packed-topology evidence must include qkv_length for a post-gather attention boundary, "
+            "or local_qkv_length plus context_size for a pre-Ulysses local-QKV boundary."
+        )
         assert_packed_topology_matches_flattened_qkv(
             observation["cu_seqlens"],
             int(observation["qkv_length"]),

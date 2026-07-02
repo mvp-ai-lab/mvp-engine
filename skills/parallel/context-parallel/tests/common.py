@@ -35,7 +35,9 @@ CP_HELPER_NAMES = {
 }
 DOWNSTREAM_CALL_MARKERS = (
     "attention",
+    "append",
     "embed",
+    "extend",
     "forward",
     "language",
     "media",

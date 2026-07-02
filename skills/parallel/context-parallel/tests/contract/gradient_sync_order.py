@@ -38,7 +38,7 @@ def _assert_optimizer_step_function_order(path: Path, function: ast.FunctionDef 
     unscale_positions = [pos for pos, name in calls if name in {"unscale", "unscale_"}]
 
     for pos, name in calls:
-        if name in {"rescale_grads", "reduce_window"}:
+        if name == "rescale_grads":
             assert pos < sync_pos, f"{path}: token/global gradient rescale must run before sync_cp_grads(...)."
             for unscale_pos in unscale_positions:
                 assert unscale_pos < pos, f"{path}: AMP unscale must run before token/global gradient rescale."

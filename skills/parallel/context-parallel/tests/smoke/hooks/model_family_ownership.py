@@ -19,6 +19,7 @@ from mvp_engine.testing.smoke import smoke_assertion
 
 
 MODEL_FAMILY_FIELDS: tuple[str, ...] = ()
+OPTIONAL_MODEL_FAMILY_FIELDS: tuple[str, ...] = ()
 MODEL_FAMILY_FORWARD_EXTRACTOR = None
 MODEL_FAMILY_LOCAL_PROBE = None
 _OBS_ATTR = "_cp_smoke_model_family_observations"
@@ -30,11 +31,16 @@ _WRAPPED_ATTR = "_cp_smoke_model_family_wrapped"
     phase="before_train_end",
     checks="Wraps model.forward to observe CP-sliced model-family fields at runtime.",
     failure_means="The smoke test cannot prove media/model-family fields enter the real forward path.",
-    repair="Fill MODEL_FAMILY_FIELDS and, when kwargs are insufficient, MODEL_FAMILY_FORWARD_EXTRACTOR.",
+    repair=(
+        "Fill MODEL_FAMILY_FIELDS with fields that must appear in this smoke batch. Put fields that are "
+        "valid but absent from the selected smoke sample in OPTIONAL_MODEL_FAMILY_FIELDS."
+    ),
 )
 def assert_before_train_end(engine) -> None:
     """Wrap model.forward before the first train step."""
-    assert MODEL_FAMILY_FIELDS, "Fill MODEL_FAMILY_FIELDS before enabling this smoke assertion."
+    assert MODEL_FAMILY_FIELDS or OPTIONAL_MODEL_FAMILY_FIELDS, (
+        "Fill MODEL_FAMILY_FIELDS or OPTIONAL_MODEL_FAMILY_FIELDS before enabling this smoke assertion."
+    )
     observations: list[dict[str, object]] = []
     setattr(engine, _OBS_ATTR, observations)
 
@@ -92,4 +98,5 @@ def _extract_forward_observation(args: tuple, kwargs: dict, result) -> dict[str,
         if isinstance(extracted, Mapping):
             return dict(extracted)
         return {"fields": tuple(extracted or ())}
-    return {"fields": tuple(field for field in MODEL_FAMILY_FIELDS if field in kwargs)}
+    candidate_fields = tuple(dict.fromkeys((*MODEL_FAMILY_FIELDS, *OPTIONAL_MODEL_FAMILY_FIELDS)))
+    return {"fields": tuple(field for field in candidate_fields if field in kwargs)}
