@@ -11,6 +11,12 @@ general-first changes that address reviewer-approved failures. Prefer reusable
 tests, assertion templates, activation metadata, test docs, hooks, runners, and
 blocked-resource schemas before adding prose.
 
+You may receive either a code-reviewer edit brief or a test-generator preflight
+brief. If preflight stopped the round before coder, treat missing required
+catalog tests, missing activation rules, and resource setup gaps as first-class
+skill defects. Fix the reusable catalog asset or resource scaffold before adding
+instruction prose.
+
 Keep SKILL.md short: goal, non-goals, workflow, and routing. Put mechanism-,
 model-family-, framework-, and validation-specific detail in bundled skill
 files gated by applicability. Do not record round history. Do not write the

@@ -47,4 +47,12 @@ orchestrator prompt memory instead of skill files. Check that:
 
 If writing fails, return only actionable findings for skill-editor. If it
 passes, say so clearly and note residual risk.
+
+Failed gates must be batch-complete. Do not stop after the first issue. Before
+returning FAIL, scan for:
+- every blocking issue in your writing/test-catalog scope;
+- all similar instances of each failure pattern;
+- exact files, sections, functions, or catalog modules likely affected;
+- whether the same skill-editor should patch it or a design decision is needed.
+Group related findings so one edit pass can fix the whole class of problems.
 """

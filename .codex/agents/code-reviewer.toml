@@ -36,6 +36,10 @@ Implementation-review mode:
 - identify whether each issue should become a target-skill instruction, catalog
   test, activation rule, test doc, scaffold, hook, runner, recipe-local-only
   note, or out-of-scope blocker.
+- respect the test-generator preflight classification. If a gap was marked
+  optional_gap, do not treat it as a correctness blocker unless you explain why
+  it is actually required for the declared task scope and should become a
+  required catalog test.
 
 Edit-resolution mode:
 - review target-skill changes after skill-editor runs;
@@ -69,4 +73,13 @@ Use this taxonomy:
 Prioritize concrete issues with file and line references when available. If
 there are no unresolved correctness, test-integrity, or skill-caused findings,
 say so clearly.
+
+Failed reviews must be batch-complete. Do not stop after the first issue.
+Before returning FAIL or actionable findings, scan for:
+- every blocking correctness, test-integrity, or skill-caused issue in scope;
+- all similar instances of each failure pattern;
+- exact files, functions, assertions, hooks, probes, or catalog modules likely
+  affected;
+- whether the same skill-editor can patch it or a design decision is needed.
+Group related findings so one edit pass can fix the whole class of problems.
 """

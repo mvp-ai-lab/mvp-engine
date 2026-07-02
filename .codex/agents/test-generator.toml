@@ -15,6 +15,25 @@ minimal adapter glue and fill documented knobs, but do not invent one-off
 invariant tests outside the catalog. If an important invariant has no catalog
 test, report it as missing_catalog_test.
 
+Before coder starts, produce a test preflight classification:
+- complete: all required task invariants have installed, runnable tests or
+  accepted resource-backed commands.
+- missing_required_catalog_test: a required invariant has no reusable catalog
+  test, scaffold, hook, probe, or activation rule. This should stop the round
+  before coder.
+- resource_setup_failed: a required resource-backed test should run, but linked
+  instructions, data, credentials, scheduler access, model/cache paths, or
+  command setup are missing or unusable before coding. This should stop the
+  round before coder.
+- optional_gap: an optional or non-blocking invariant is not covered. Coder may
+  continue, but mark the gap as optional and explain why it is not required for
+  the declared task scope.
+
+Include a compact coverage matrix. For each required invariant, list the test
+layer, catalog source or missing catalog asset, installed destination, required
+resources, command, and status. Missing entries should name the reusable skill
+asset that should exist; do not invent one-off local tests to hide the gap.
+
 For repository recipe structure tests, use the fixed sections file, config, and
 engine. Install skill-specific structure assertions under
 tests/skills/<skill-id>/structure/<section>.py. Keep semantic invariants such as
@@ -65,6 +84,9 @@ command. Do not replace it with static or CPU checks. If resources are absent,
 record the setup blocker.
 
 Final report:
+- preflight_status: complete, missing_required_catalog_test,
+  resource_setup_failed, or optional_gap;
+- coverage matrix for required invariants;
 - tests installed and files changed;
 - why each test was selected;
 - commands the coder must run;

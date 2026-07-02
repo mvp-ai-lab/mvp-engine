@@ -166,6 +166,28 @@ surface. It may write recipe-local glue or fill documented knobs, but it should
 not invent one-off invariant tests outside the catalog. If an obvious necessary
 test is missing from the catalog, it reports `missing_catalog_test`.
 
+Before any coder starts, `test-generator` must produce a test preflight report.
+Classify the installed validation surface as exactly one of:
+
+- `complete`: all required task invariants have installed, runnable tests or
+  explicitly accepted resource-backed commands. Continue to coder.
+- `missing_required_catalog_test`: a required invariant has no reusable catalog
+  test, scaffold, hook, probe, or activation rule. Do not start coder. Send the
+  missing-test brief directly to `skill-editor`.
+- `resource_setup_failed`: a required resource-backed test should run, but
+  linked instructions, data, credentials, scheduler access, model/cache paths,
+  or command setup are missing or unusable before coding. Do not start coder.
+  Fix round setup or send the resource-doc/scaffold gap to `skill-editor`.
+- `optional_gap`: an optional or non-blocking invariant is not covered. Continue
+  to coder, but mark the gap as optional. Reviewers must not later treat the
+  optional gap as a correctness blocker unless they first reclassify why it was
+  actually required for the declared task scope.
+
+The preflight report must include a compact coverage matrix with each required
+invariant, selected layer, catalog file or scaffold, installed destination,
+resources, command, and status. Missing entries should name the catalog asset
+that should exist, not a one-off local test.
+
 When installing structure tests, keep the repository's fixed `file`, `config`,
 and `engine` sections. Put structure-only assertions in
 `tests/skills/<skill-id>/structure/<section>.py`. Do not put semantic checks
@@ -204,6 +226,10 @@ structure, contract, smoke, parity, impact, or resource-backed tests. If a test
 requires GPU, scheduler, data, model weights, or another hard resource and the
 resource instructions exist, the test command must attempt the real resource.
 Failure or resource blockage is a test failure/blocker, not a pass.
+
+If preflight status is not `complete` or `optional_gap`, stop the round before
+coding. Treat this as useful fast failure: the target skill has not yet provided
+enough reusable validation for a fresh coder to receive meaningful feedback.
 
 ### 2. Code Against The Tests
 
@@ -248,6 +274,9 @@ state how it should flow back into the target skill:
 
 Spawn `skill-editor` with the reviewer edit brief.
 
+If the round stopped at preflight, spawn `skill-editor` with the test-generator
+preflight brief instead of a reviewer brief.
+
 Edit only the target skill and explicitly related skill assets. Prefer changes
 in this order:
 
@@ -276,6 +305,13 @@ Writing supervisor checks:
 Reviewer checks whether the edit would have exposed the previous round's
 failure to a fresh test-generator/coder.
 
+Gate reviews must be batch-complete. Do not fail on the first issue and stop.
+Before returning a failed gate, writing-supervisor and code-reviewer must scan
+for all blocking issues in their scope, all similar instances of the same
+failure pattern, the exact files/functions likely affected, and whether the
+same `skill-editor` can patch it or a design decision is needed. Group related
+findings so the next edit pass can fix the whole class of problems at once.
+
 If either gate fails, return to the same `skill-editor` with only the gate
 findings. Repeat edit and gate until both pass or the round budget is blocked.
 
@@ -297,6 +333,8 @@ Allowed:
 Not allowed:
 
 - coder before test-generator finishes installing tests;
+- coder when test preflight status is `missing_required_catalog_test` or
+  `resource_setup_failed`;
 - skill-editor before reviewer produces an edit brief;
 - new round before edit gates pass;
 - passing round history to test-generator or coder prompts.
@@ -305,8 +343,8 @@ Not allowed:
 
 Default success requires two consecutive fresh rounds where:
 
-- test-generator installs a complete applicable test set with no
-  `missing_catalog_test`;
+- test-generator reports preflight `complete`, or `optional_gap` with only
+  explicitly non-blocking gaps;
 - coder passes all installed tests or only hits user-accepted resource blockers;
 - code-reviewer finds no unresolved correctness, test-integrity, or skill-caused
   findings;
@@ -329,6 +367,7 @@ Return:
 
 - per-round agent reports;
 - installed tests and why each was selected;
+- test-generator preflight status and coverage matrix;
 - coder first-pass failures and self-repair path;
 - reviewer correctness and test-integrity findings;
 - skill edits and why they are general;
