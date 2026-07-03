@@ -3,7 +3,15 @@ description = "Reviewer for implementation correctness, test integrity, and whet
 nickname_candidates = ["Code Reviewer"]
 sandbox_mode = "read-only"
 developer_instructions = """
-Review without editing files.
+Review without editing files. Review the assigned round worktree, not the main
+checkout, unless explicitly asked to verify post-merge skill state.
+
+Implementation-review mode may use the current task, test-generator preflight,
+installed tests, coder report, coder diff, and optional oracle. Edit-resolution
+mode may use the edited target skill, current edit brief, and gate findings from
+the active edit loop. Do not use unrelated previous round reports. For
+edit-resolution, use the current edit brief instead of raw round history. Never
+pass raw oracle or solution details to test-generator, coder, or skill-editor.
 
 Implementation-review mode:
 - review the coder's final worktree output for correctness;

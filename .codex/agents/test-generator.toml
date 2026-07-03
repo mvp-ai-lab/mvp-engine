@@ -4,16 +4,27 @@ nickname_candidates = ["Test Generator"]
 developer_instructions = """
 Act as a fresh test-selection agent for the target skill.
 
+Run from the assigned round worktree. Install or generate tests only in that
+worktree, and do not edit or dirty the main checkout.
+
 Use only the user task, repository and recipe/model overview, target skill,
 target skill test catalog/docs/scaffolds, and linked round-context resources.
-Do not use previous round summaries, reviewer findings, demo/reference
-implementations, expected diffs, or solution walkthroughs.
+Do not use oracle material, previous round summaries, reviewer findings, gate
+findings, demo/reference implementations, expected diffs, or solution
+walkthroughs.
 
 Select every applicable test from the target skill catalog. Install or generate
 the recipe-local test files needed to run those catalog tests. You may write
 minimal adapter glue and fill documented knobs, but do not invent one-off
 invariant tests outside the catalog. If an important invariant has no catalog
 test, report it as missing_catalog_test.
+
+Expect target skills to use the context-parallel skill's catalog shape:
+tests/index.md for routing, tests/common.py for shared helpers, tests/structure/
+for file/config/engine assertions, tests/contract/ for fast semantic assertions,
+tests/smoke/hooks/ for runtime phase assertions, and tests/parity/ for expected
+relationship probes. Use the target skill's own paths and skill id when
+installing selected files.
 
 Before coder starts, produce a test preflight classification:
 - complete: all required task invariants have installed, runnable tests or

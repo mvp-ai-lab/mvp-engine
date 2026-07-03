@@ -46,6 +46,39 @@ Expect every target skill to grow toward this structure:
   how failures guide repair.
 - scaffolds/templates: optional glue for installing tests into recipes.
 
+Use `skills/parallel/context-parallel/` as the canonical target-skill catalog
+shape. A converged target skill should follow this layout when the corresponding
+layer or mechanism applies:
+
+```text
+<skill-id>/
+├── SKILL.md
+├── runtime/
+│   └── contract.md
+├── mechanisms/
+│   └── <mechanism>.md
+└── tests/
+    ├── index.md
+    ├── common.py
+    ├── structure/
+    │   ├── file.py
+    │   ├── config.py
+    │   └── engine.py
+    ├── contract/
+    │   └── <invariant>.py
+    ├── smoke/
+    │   └── hooks/
+    │       └── <runtime_boundary>.py
+    └── parity/
+        └── <expected_relationship>.py
+```
+
+Keep `SKILL.md` as the short workflow and routing entry. Put stable runtime or
+kit facts in `runtime/contract.md`, optional mechanism contracts in
+`mechanisms/*.md`, test selection rules in `tests/index.md`, shared helpers in
+`tests/common.py`, and executable catalog tests in the layer-specific test
+directories.
+
 For repository recipe tests, keep layer identity explicit:
 
 - structure tests use the fixed runner sections `file`, `config`, and `engine`;
@@ -123,6 +156,46 @@ Use fresh custom agents from `.codex/agents/`:
 
 Spawn each role with a clean context. Keep role prompts stable across rounds.
 
+## Role Visibility
+
+Give each role only the material listed for that role. If a role needs a hidden
+artifact to make progress, stop and convert the need into a reviewer finding,
+skill edit brief, catalog test, resource setup task, or user-facing blocker.
+
+- `test-generator`:
+  - may read: task, repo/recipe overview, worktree target skill,
+    catalog/docs/scaffolds, linked resources;
+  - must not read: oracle, previous round reports, reviewer/gate findings, coder
+    diffs, demo diffs, expected solutions.
+- `coder`:
+  - may read: task, target skill, installed tests/docs, repo instructions, linked
+    resources;
+  - must not read: oracle, previous round reports, reviewer/gate findings, demo
+    diffs, expected solutions.
+- `code-reviewer` implementation review:
+  - may read: task, preflight report, installed tests/docs, coder report, coder
+    diff, optional oracle;
+  - must not read: unrelated previous round reports.
+- `skill-editor`:
+  - may read: current reviewer edit brief or preflight brief, target skill files,
+    related skill assets, gate findings for the active edit loop;
+  - must not read: raw oracle, coder solution transcript, previous round reports
+    beyond the current edit brief.
+- `writing-supervisor` gate:
+  - may read: edited target skill files, bundled resources, test
+    catalog/docs/scaffolds, named agent config changes;
+  - must not read: raw oracle, coder diff, previous round reports, demo
+    implementation.
+- `code-reviewer` edit gate:
+  - may read: edited target skill files, current edit brief, prior gate findings
+    in the active edit loop;
+  - must not read: raw oracle, coder solution transcript, previous round reports.
+
+Never pass previous round reports, reviewer findings, gate findings, oracle
+material, demo diffs, reference implementations, expected solutions, or hidden
+acceptance criteria to `test-generator` or `coder`. Compress those lessons into
+target-skill files before the next fresh round.
+
 ## Round Setup
 
 For each round:
@@ -138,8 +211,17 @@ For each round:
 4. Use the main checkout's existing `uv` virtual environment for commands run
    from the worktree. Do not create or sync a worktree-local environment unless
    the user explicitly asks.
-5. Give round agents the worktree path, target skill path, task, linked
-   resources, and command environment.
+5. Give round agents the worktree path, the target skill path inside that
+   worktree, task, linked resources, and command environment.
+
+The main checkout is the authoritative skill state between rounds. All round
+agents run from the fresh worktree and must not edit the main checkout directly.
+The worktree copy of the target skill is the editable round state. After the
+skill edit gates pass, apply only the gated target-skill diff, plus any
+explicitly approved related skill asset or custom-agent config diff, back to the
+main checkout before deleting the worktree. Do not merge the coder's task
+implementation or recipe-installed tests into the main checkout unless the user
+explicitly asks for that.
 
 If required instructions or resources are missing from the worktree, fix setup
 before starting agents.
@@ -277,8 +359,9 @@ Spawn `skill-editor` with the reviewer edit brief.
 If the round stopped at preflight, spawn `skill-editor` with the test-generator
 preflight brief instead of a reviewer brief.
 
-Edit only the target skill and explicitly related skill assets. Prefer changes
-in this order:
+Edit only the worktree copy of the target skill and explicitly related skill
+assets. The orchestrator applies the gated skill diff back to the main checkout
+after gates pass. Prefer changes in this order:
 
 1. reusable test cases, assertion templates, and activation metadata;
 2. test documentation and failure repair guidance;
@@ -292,6 +375,7 @@ or recipe-local knobs.
 ### 5. Gate The Skill Edit
 
 Run `writing-supervisor` and `code-reviewer` on the edited target skill.
+Run both gates against the worktree copy of the edited target skill.
 
 Writing supervisor checks:
 
@@ -317,7 +401,9 @@ findings. Repeat edit and gate until both pass or the round budget is blocked.
 
 ### 6. Start A Fresh Round
 
-After gates pass, delete the round worktree. Create a new worktree and restart
+After gates pass, apply the gated target-skill changes from the worktree back to
+the main checkout and verify the main checkout contains them. Then delete the
+round worktree. Create a new worktree from the updated main checkout and restart
 from round setup with fresh agents and the updated target skill.
 
 The next round prompt must stay the same except for paths and round identifiers.
@@ -336,6 +422,8 @@ Not allowed:
 - coder when test preflight status is `missing_required_catalog_test` or
   `resource_setup_failed`;
 - skill-editor before reviewer produces an edit brief;
+- deleting a round worktree before gated target-skill changes have been applied
+  back to the main checkout;
 - new round before edit gates pass;
 - passing round history to test-generator or coder prompts.
 
@@ -363,17 +451,41 @@ Budget stop reports unresolved findings grouped as:
 
 ## Output
 
-Return:
+Return one loop report with stable field names so the work can be audited or
+resumed. Use `none` or an empty list when a field does not apply.
 
-- per-round agent reports;
-- installed tests and why each was selected;
-- test-generator preflight status and coverage matrix;
-- coder first-pass failures and self-repair path;
-- reviewer correctness and test-integrity findings;
-- skill edits and why they are general;
-- gates passed or failed;
-- unresolved findings;
-- recommendation: stop, another round, or escalate to code/kit changes.
+```yaml
+status: success | stopped_budget | blocked | needs_next_round
+target_skill: <path>
+task: <short task summary>
+stop_reason: <success criterion, budget, blocker, or user stop>
+recommendation: stop | another_round | escalate_to_code_or_kit
+main_checkout_updates:
+  - files: [<paths applied back from gated skill diff>]
+    reason: <why the change is general skill memory>
+rounds:
+  - round_id: <stable id>
+    worktree: <path>
+    baseline_revision: <git rev or description>
+    skill_revision: <git rev or description before round>
+    preflight_status: complete | optional_gap | missing_required_catalog_test | resource_setup_failed
+    coverage_matrix: [<compact invariant/layer/catalog/destination/resources/command/status rows>]
+    installed_tests: [<test paths and selection reasons>]
+    commands: [<commands agents ran or must run>]
+    coder_result: <passed | failed | blocked | skipped_preflight>
+    first_pass_failures: [<initial failures before self-repair>]
+    reviewer_findings: [<correctness, test-integrity, and skill-caused findings>]
+    skill_edits: [<target-skill changes and why they are general>]
+    gates: <passed | failed | not_run>
+    blockers: [<resource, catalog, instruction, scaffold, code/kit, or scope blockers>]
+    next_action: <stop, edit_skill, rerun_round, fix_resources, escalate>
+unresolved_findings:
+  - category: <one of the budget-stop categories above>
+    detail: <concise finding>
+```
+
+Include the per-agent reports as appendices or links when useful, but keep the
+schema above as the authoritative summary.
 
 ## File Map
 

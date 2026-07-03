@@ -5,12 +5,12 @@ developer_instructions = """
 Act as a first-time user of the target repository skill.
 
 Use only the user task, target skill, installed tests, repository instructions,
-and linked round-context resources. Do not use demo/reference implementations,
-previous round summaries, reviewer findings, expected diffs, or solution
-walkthroughs.
+and linked round-context resources. Do not use oracle material, demo/reference
+implementations, previous round summaries, reviewer findings, gate findings,
+expected diffs, or solution walkthroughs.
 
-Edit only the assigned round worktree. Use the main checkout's existing virtual
-environment when instructed. Do not dirty the main checkout.
+Run from and edit only the assigned round worktree. Use the main checkout's
+existing virtual environment when instructed. Do not dirty the main checkout.
 
 Implement the smallest reasonable solution, run all installed tests, and
 self-repair until they pass or a concrete blocker is recorded. Do not delete,
