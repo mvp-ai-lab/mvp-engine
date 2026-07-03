@@ -29,6 +29,18 @@ class MFUKit:
         ("NVIDIA L40S", "fp16"): 733.0,
         ("NVIDIA RTX 4090", "bf16"): 330.0,
         ("NVIDIA RTX 4090", "fp16"): 330.0,
+        ("Ascend910B1", "bf16"): 200.0,
+        ("Ascend910B1", "fp16"): 400.0,
+        ("Ascend910B1", "fp32"): 94.0,
+        ("Ascend910B1", "int8"): 752.0,
+        ("Ascend910B2", "bf16"): 188.0,
+        ("Ascend910B2", "fp16"): 376.0,
+        ("Ascend910B2", "fp32"): 94.0,
+        ("Ascend910B2", "int8"): 752.0,
+        ("Ascend910B3", "bf16"): 156.0,
+        ("Ascend910B3", "fp16"): 313.0,
+        ("Ascend910B4", "bf16"): 140.0,
+        ("Ascend910B4", "fp16"): 280.0,
     }
 
     def __init__(self) -> None:
@@ -94,15 +106,43 @@ class MFUKit:
         if not dist.is_available() or not dist.is_initialized():
             return float(model_flops_per_step), float(step_time_seconds)
 
-        device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
+        device = self.resolve_reduce_device()
         values = torch.tensor(
             [float(model_flops_per_step), float(step_time_seconds)],
             device=device,
-            dtype=torch.float64,
+            dtype=torch.float32,
         )
         dist.all_reduce(values[0], op=dist.ReduceOp.SUM)
         dist.all_reduce(values[1], op=dist.ReduceOp.MAX)
         return float(values[0].item()), float(values[1].item())
+
+    def all_ranks_have_mfu_peak(self, *, local_ready: bool) -> bool:
+        """Return whether every distributed rank can compute MFU peak FLOPs."""
+        if not dist.is_available() or not dist.is_initialized():
+            return local_ready
+
+        device = self.resolve_reduce_device()
+        ready = torch.tensor([1 if local_ready else 0], device=device, dtype=torch.int32)
+        dist.all_reduce(ready, op=dist.ReduceOp.SUM)
+        return int(ready.item()) == dist.get_world_size()
+
+    def resolve_reduce_device(self) -> torch.device:
+        """Return a tensor device compatible with the active distributed backend."""
+        backend = dist.get_backend() if dist.is_available() and dist.is_initialized() else None
+        if backend == "nccl" and torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+
+        npu_module = getattr(torch, "npu", None)
+        if backend == "hccl" and npu_module is not None and npu_module.is_available():
+            return torch.device("npu", npu_module.current_device())
+
+        if backend is not None:
+            return torch.device("cpu")
+        if torch.cuda.is_available():
+            return torch.device("cuda", torch.cuda.current_device())
+        if npu_module is not None and npu_module.is_available():
+            return torch.device("npu", npu_module.current_device())
+        return torch.device("cpu")
 
     def normalize_device_name(self, device_name: str) -> str | None:
         """Map a raw GPU name to a canonical peak-table key."""
@@ -111,6 +151,14 @@ class MFUKit:
             return None
 
         candidates = {
+            "ASCEND910B2": "Ascend910B2",
+            "910B2": "Ascend910B2",
+            "ASCEND910B1": "Ascend910B1",
+            "910B1": "Ascend910B1",
+            "ASCEND910B3": "Ascend910B3",
+            "910B3": "Ascend910B3",
+            "ASCEND910B4": "Ascend910B4",
+            "910B4": "Ascend910B4",
             "H200": "NVIDIA H200",
             "H100 SXM": "NVIDIA H100 SXM",
             "H100 PCIE": "NVIDIA H100 PCIe",
@@ -143,6 +191,18 @@ class MFUKit:
         first_device = next((line.strip() for line in result.stdout.splitlines() if line.strip()), None)
         return self.normalize_device_name(first_device) if first_device is not None else None
 
+    def detect_npu_device_name(self) -> str | None:
+        """Return the current NPU device name reported by ``torch_npu``."""
+        npu_module = getattr(torch, "npu", None)
+        if npu_module is None or not npu_module.is_available():
+            return None
+
+        try:
+            device_name = npu_module.get_device_name(npu_module.current_device())
+        except (AttributeError, RuntimeError):
+            return None
+        return self.normalize_device_name(device_name)
+
     def resolve_peak_tflops(
         self,
         *,
@@ -161,6 +221,8 @@ class MFUKit:
         resolved_device_name = self.normalize_device_name(configured_device_name) if configured_device_name else None
         if resolved_device_name is None and device_type == "cuda":
             resolved_device_name = self.detect_cuda_device_name()
+        if resolved_device_name is None and device_type == "npu":
+            resolved_device_name = self.detect_npu_device_name()
         if resolved_device_name is None:
             return None, None
 
@@ -212,7 +274,10 @@ class MFUKit:
             configured_device_name=configured_device_name,
             configured_peak_tflops=configured_peak_tflops,
         )
-        if resolved_device_name is None or device_peak_tflops is None:
+        local_peak_ready = resolved_device_name is not None and device_peak_tflops is not None
+        if not self.all_ranks_have_mfu_peak(local_ready=local_peak_ready):
+            return {}
+        if not local_peak_ready:
             return {}
 
         global_model_flops_per_step, global_step_time_seconds = self.reduce_to_global_flops_and_step_time(
