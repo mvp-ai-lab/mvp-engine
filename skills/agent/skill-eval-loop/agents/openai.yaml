@@ -1,0 +1,4 @@
+interface:
+  display_name: "Skill Eval Loop"
+  short_description: "Fresh-agent loop for improving skills"
+  default_prompt: "Use $skill-eval-loop to optimize a repository skill with fresh subagent replay and evidence artifacts."
