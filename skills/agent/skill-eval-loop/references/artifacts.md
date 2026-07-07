@@ -14,13 +14,15 @@ does not explain how to install or run it, classify the issue as
 Common commands:
 
 ```bash
-source .venv/bin/activate && pytest recipes/<recipe>/tests/test_structure.py -q
-source .venv/bin/activate && pytest recipes/<recipe>/tests/test_contract.py -q
-source .venv/bin/activate && pytest recipes/<recipe>/tests/test_smoke.py -q
-source .venv/bin/activate && pytest recipes/<recipe>/tests/test_parity.py -q
+source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test_structure.py -q
+source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test_contract.py -q
+source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test_smoke.py -q
+source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test_parity.py -q
 ```
 
-Use the repository's existing `.venv` for Python execution.
+Use the main repository root's existing `.venv` for Python execution. Do this
+even when the active round directory is a Git worktree; do not create, sync, or
+activate a separate worktree `.venv`.
 
 ## Artifact Directory
 

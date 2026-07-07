@@ -51,6 +51,9 @@ block decisions.
    - Read `references/loop-contract.md`.
    - Use the current directory when it is already a Git worktree; otherwise
      create a fresh worktree and link required resources.
+   - For all Python execution, activate and use the main repository root's
+     existing `.venv`, whether the round runs in the main checkout or a
+     worktree.
    - Record `baseline_revision` and `target_skill_revision`.
    - Define acceptance commands from the target skill's validation guidance,
      repository templates, or user-provided criteria.
@@ -58,6 +61,8 @@ block decisions.
 2. Run `skill-deployer` as a fresh user.
    - Give it only the user task, repository instructions, target skill, linked
      skill references, current worktree, and resource instructions.
+   - Tell it to source the main repository root's `.venv` for Python commands,
+     including when its working directory is a Git worktree.
    - Do not give it oracle material, previous round reports, reviewer findings,
      patch rationale, hidden acceptance criteria, or expected diffs.
    - Require it to select, instantiate, install, or run tests from the target

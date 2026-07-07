@@ -12,7 +12,8 @@ Fresh user and replay subagents may see only:
 - repository instructions;
 - target skill and explicitly linked references;
 - current round worktree;
-- resource instructions.
+- resource instructions, including the main repository root path needed to
+  activate the main checkout's `.venv`.
 
 They must not see:
 
@@ -29,15 +30,18 @@ They must not see:
 2. Record `baseline_revision` and `target_skill_revision`.
 3. Use the current directory when it is already a Git worktree; otherwise
    create a fresh worktree and link required local resources.
-4. Run fresh `skill-deployer`.
-5. Collect diff, logs, validation output, and report.
-6. Run external acceptance commands.
-7. Classify the result.
-8. Patch the skill if the failure is skill-caused.
-9. Gate the patch with `skill-patch-reviewer` when material.
-10. Run replay with a new fresh `skill-deployer`.
-11. Run held-out probes when needed.
-12. Accept, iterate, block, or stop budget.
+4. Activate and use the main repository root's existing `.venv` for every
+   Python command, regardless of whether the command runs from the main checkout
+   or a Git worktree.
+5. Run fresh `skill-deployer`.
+6. Collect diff, logs, validation output, and report.
+7. Run external acceptance commands.
+8. Classify the result.
+9. Patch the skill if the failure is skill-caused.
+10. Gate the patch with `skill-patch-reviewer` when material.
+11. Run replay with a new fresh `skill-deployer`.
+12. Run held-out probes when needed.
+13. Accept, iterate, block, or stop budget.
 
 ## Metadata
 
