@@ -231,6 +231,7 @@ def save_checkpoint(
     step: int = 0,
     epoch: int = 0,
     _accumulate_step: int = 0,
+    data_state: dict | None = None,
     prefix: str = "",
     hf_enable: bool = False,
 ) -> None:
@@ -253,6 +254,12 @@ def save_checkpoint(
 
         dist.barrier()
         torch.save(rng_state, engine_path / f"rank_{rank}.pt")
+        # Persist per-rank dataloader resume state (issue #139). Each DP rank reads a
+        # different shard, so its data position is rank-local. data_state is None for
+        # non-resumable loaders (plain torch DataLoader); write no file in that case so
+        # a pre-#139 checkpoint stays unambiguous on load.
+        if data_state is not None:
+            torch.save(data_state, engine_path / f"data_rank_{rank}.pt")
 
     if backend == "ddp" and not is_main_process():
         return
@@ -327,7 +334,7 @@ def load_checkpoint(
     restore_engine_state: bool = True,
     restore_rng_state: bool = True,
     hf_enable: bool = False,
-) -> dict[str, int] | None:
+) -> dict[str, object] | None:
     """Load checkpoint from disk.
 
     Args:
@@ -342,7 +349,8 @@ def load_checkpoint(
         restore_rng_state: Whether to restore RNG state.
 
     Returns:
-        dict: Engine state containing 'step', 'epoch', '_accumulate_step'.
+        dict: Engine state containing 'step', 'epoch', '_accumulate_step', and
+            'data_state' (per-rank dataloader resume state, or None).
     """
     backend = _infer_checkpoint_backend(mesh)
     checkpoint_dir = Path(ckpt_path)
@@ -433,8 +441,30 @@ def load_checkpoint(
             if "numpy_rng_state" in rng_state:
                 np.random.set_state(rng_state["numpy_rng_state"])
 
+    # Load per-rank dataloader resume state (issue #139). No data_rank_*.pt files =>
+    # a pre-#139 checkpoint, so resume with a fresh stream. If some exist, the count must
+    # match world size and this rank's file must be present; otherwise a world-size change
+    # would silently corrupt data sharding (some ranks resume, others restart), so fail loudly.
+    data_state = None
+    engine_dir = checkpoint_dir / "engine"
+    data_files = sorted(engine_dir.glob("data_rank_*.pt")) if engine_dir.is_dir() else []
+    if data_files:
+        world_size = dist.get_world_size() if dist.is_initialized() else 1
+        rank = get_rank()
+        # Validate the full rank-id set identically on every rank, so a corrupted or
+        # world-size-changed data set fails uniformly instead of "some ranks resume, one raises".
+        present_ranks = {int(p.stem.rsplit("_", 1)[-1]) for p in data_files}
+        if present_ranks != set(range(world_size)):
+            raise RuntimeError(
+                f"[ResumeDataStateMismatch] data_rank_*.pt present for ranks {sorted(present_ranks)} "
+                f"but world_size={world_size}. Resuming with a changed world size would corrupt data "
+                "sharding; re-shard or remove the data state to resume with a fresh stream."
+            )
+        data_state = torch.load(engine_dir / f"data_rank_{rank}.pt", map_location="cpu", weights_only=False)
+
     return {
         "step": engine_state["step"],
         "epoch": engine_state["epoch"],
         "_accumulate_step": engine_state["_accumulate_step"],
+        "data_state": data_state,
     }

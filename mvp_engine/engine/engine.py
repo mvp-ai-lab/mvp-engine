@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
-from typing import Any, ClassVar, Type, Union
+from typing import Any, ClassVar, Optional, Type, Union
 
 import torch
 from accelerate.utils import set_seed
@@ -107,6 +107,8 @@ class Engine(ABC):
 
     epoch: int = 0  # current epoch
     step: int = 0  # current optimization step = (epoch * len(train_loader) + micro_step) / gradient_accumulation_steps
+    _train_loader_iter: Optional[Any] = None  # live train iterator; snapshotted into checkpoints (issue #139)
+    _pending_data_state: Optional[dict] = None  # dataloader resume state awaiting one-time application (issue #139)
     ga_state: GradientAccumulationState
 
     timer: Timer  # timer for tracking per-batch time and ETA
@@ -326,6 +328,15 @@ class Engine(ABC):
         cur_checkpoint_dir.mkdir(parents=True, exist_ok=True)
         torch.distributed.barrier()
 
+        # Snapshot the live dataloader iterator so resume reproduces the same next
+        # batches (issue #139). Feature-detect: recipes on a plain torch DataLoader
+        # (e.g. vit_classification, magic_transformer) expose no iterator.state_dict(),
+        # so data_state stays None and no data file is written for them.
+        data_state = None
+        train_iter = self._train_loader_iter
+        if train_iter is not None and hasattr(train_iter, "state_dict"):
+            data_state = train_iter.state_dict()
+
         save_checkpoint(
             self.parallel_mesh.device_mesh,
             cur_checkpoint_dir,
@@ -336,6 +347,7 @@ class Engine(ABC):
             step=self.step,
             epoch=self.epoch,
             _accumulate_step=self._accumulate_step,
+            data_state=data_state,
             hf_enable=self.config.checkpoint.hf_enable,
         )
 
@@ -376,6 +388,18 @@ class Engine(ABC):
         self.step = engine_state["step"]
         self.epoch = engine_state["epoch"]
         self._accumulate_step = engine_state["_accumulate_step"]
+
+        # Restore the dataloader position so resume reproduces the same next batches
+        # (issue #139). Fail loudly if the checkpoint carries data state but the current
+        # loader cannot consume it, rather than silently training on a different stream.
+        data_state = engine_state.get("data_state")
+        if data_state is not None:
+            if not hasattr(self.train_loader, "load_state_dict"):
+                raise RuntimeError(
+                    "Checkpoint contains dataloader resume state but the current train_loader "
+                    "does not support load_state_dict(); cannot resume the data position."
+                )
+            self._pending_data_state = data_state
 
         if hasattr(self, "timer"):
             self.timer.set_progress(self.step, self.total_steps)
@@ -466,7 +490,16 @@ class Engine(ABC):
         self.timer.set_progress(self.step)
 
         while self.progress < 1.0:
-            train_loader_iter = iter(self.train_loader)
+            # Apply a pending resume state exactly once (issue #139): a loader returned
+            # by load_state_dict() reapplies its resume state on every iter(), so only
+            # the first epoch after resume uses it; later epochs use the pristine loader.
+            if self._pending_data_state is not None:
+                loader = self.train_loader.load_state_dict(self._pending_data_state)
+                self._pending_data_state = None
+            else:
+                loader = self.train_loader
+            train_loader_iter = iter(loader)
+            self._train_loader_iter = train_loader_iter
             try:
                 while True:
                     if self.progress >= 1.0:
@@ -499,9 +532,14 @@ class Engine(ABC):
 
                     self.save()
             except StopIteration:
+                self._train_loader_iter = None
                 self.epoch += 1
                 logger.info(f"Starting epoch {self.epoch}...")
                 continue
+        # Leave _train_loader_iter set to the live iterator: do_train only exits with
+        # progress >= 1.0 (mid-stream), so after_train()'s final force-save snapshots the
+        # true end position instead of skipping it (issue #139). The StopIteration branch
+        # clears it, but the loop always re-enters and re-sets a fresh iterator.
 
     def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
         """Preprocess the input data before training step."""
