@@ -49,7 +49,8 @@ block decisions.
 
 1. Prepare a round.
    - Read `references/loop-contract.md`.
-   - Create a fresh worktree and link required resources.
+   - Use the current directory when it is already a Git worktree; otherwise
+     create a fresh worktree and link required resources.
    - Record `baseline_revision` and `target_skill_revision`.
    - Define acceptance commands from the target skill's validation guidance,
      repository templates, or user-provided criteria.

@@ -27,7 +27,8 @@ They must not see:
 
 1. Select target skill and task.
 2. Record `baseline_revision` and `target_skill_revision`.
-3. Create a fresh worktree and link required local resources.
+3. Use the current directory when it is already a Git worktree; otherwise
+   create a fresh worktree and link required local resources.
 4. Run fresh `skill-deployer`.
 5. Collect diff, logs, validation output, and report.
 6. Run external acceptance commands.

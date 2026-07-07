@@ -1,0 +1,10 @@
+{
+  "metadataGeneration": {
+    "branchName": {
+      "instructions": "Prefix branches with `fix/`, `feat/`, `chore/`, `enhance/` etc."
+    },
+    "commitMessage": {
+      "instructions": "Follow the existing commit title style:\n- feat:\n- fix:\n- chore:\n- enhance:"
+    }
+  }
+}
