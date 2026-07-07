@@ -3,6 +3,7 @@
 from typing import Any
 
 import torch
+from mvp_dataset.core.resume import stable_fingerprint
 from torch.nn.utils.rnn import pad_sequence
 
 from .types import ModelInputs
@@ -15,6 +16,10 @@ class LLMBatchCollator:
         """Store padding values used during batch collation."""
         self.pad_token_id = int(pad_token_id)
         self.ignore_index = int(ignore_index)
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint for this collator configuration."""
+        return stable_fingerprint({"pad_token_id": self.pad_token_id, "ignore_index": self.ignore_index})
 
     def __call__(self, batch: list[dict[str, Any]]) -> ModelInputs:
         """Pad token tensors to the longest sample and compute token counts."""
