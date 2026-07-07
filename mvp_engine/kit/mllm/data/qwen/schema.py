@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
+from .._fingerprint import processor_fingerprint, stable_hash
 from ..schema import ROLE_MAP, MLLMSchemaHandler
 from ..types import MLLMMediaSlot, MLLMSegment
 
@@ -61,6 +62,20 @@ class QwenVLChatSchemaHandler(MLLMSchemaHandler):
                 (*(image_placeholders or ()), wrapped_image_token, "<image>", "<|mvp_image_placeholder|>", image_token)
             )
         )
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint over chat-template config and options."""
+        return stable_hash(
+            {
+                "processor": processor_fingerprint(self.processor),
+                "thinking_mode": self.thinking_mode,
+                "image_placeholders": list(self._image_placeholders),
+            }
+        )
+
+    def __repr__(self) -> str:
+        """Return a process-stable repr (the default object repr embeds an address)."""
+        return f"{type(self).__name__}(fingerprint={self.fingerprint()})"
 
     def normalize(self, row: Mapping[str, Any]) -> tuple[list[MLLMSegment], list[MLLMMediaSlot], dict[str, Any]]:
         """Normalize one Qwen conversation row.

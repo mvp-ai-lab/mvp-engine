@@ -6,10 +6,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ._fingerprint import processor_fingerprint, stable_hash
 from .types import MLLMSegment
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class MLLMTokenizationHandler:
     """Tokenize rendered segments and assign labels according to each segment's loss flag.
 
@@ -31,6 +32,20 @@ class MLLMTokenizationHandler:
         """
         if self.max_seq_len <= 0:
             raise ValueError("MLLMTokenizationHandler.max_seq_len must be positive.")
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint over tokenizer config and token options."""
+        return stable_hash(
+            {
+                "processor": processor_fingerprint(self.processor),
+                "max_seq_len": self.max_seq_len,
+                "ignore_index": self.ignore_index,
+            }
+        )
+
+    def __repr__(self) -> str:
+        """Return a process-stable repr (the dataclass repr embeds the processor address)."""
+        return f"{type(self).__name__}(fingerprint={self.fingerprint()})"
 
     def tokenize(
         self,

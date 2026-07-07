@@ -5,6 +5,7 @@ from typing import Any
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from ._fingerprint import stable_hash
 from .media import MLLMMediaHandler
 
 
@@ -34,6 +35,16 @@ class MLLMBatchCollator:
         self.pad_token_id = pad_token_id
         self.media_handler = media_handler
         self.ignore_index = ignore_index
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint for this collator configuration."""
+        return stable_hash(
+            {
+                "pad_token_id": self.pad_token_id,
+                "ignore_index": self.ignore_index,
+                "media_handler": self.media_handler.fingerprint(),
+            }
+        )
 
     def __call__(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
         """Pad token tensors, collate media tensors, and add token-count metrics.

@@ -12,6 +12,7 @@ from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
 
 from mvp_engine.utils.log import simple_info
 
+from .._fingerprint import stable_hash
 from ..media import (
     MLLMMediaHandler,
     MLLMMediaTypeHandler,
@@ -102,6 +103,17 @@ class QwenImageHandler(MLLMMediaTypeHandler):
     media_type = "image"
     DUMMY_IMAGE_PIXELS = 32 * 32
     OUTPUT_TENSOR_KEYS = ("pixel_values", "image_grid_thw")
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint over this handler's class-level image config."""
+        return stable_hash(
+            {
+                "kind": type(self).__name__,
+                "media_type": self.media_type,
+                "dummy_image_pixels": self.DUMMY_IMAGE_PIXELS,
+                "output_tensor_keys": list(self.OUTPUT_TENSOR_KEYS),
+            }
+        )
 
     def render(
         self,

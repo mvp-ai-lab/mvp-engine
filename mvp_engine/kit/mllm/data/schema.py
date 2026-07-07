@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ._fingerprint import stable_hash
 from .types import MLLMMediaSlot, MLLMSegment
 
 ROLE_MAP = {
@@ -37,3 +38,15 @@ class MLLMSchemaHandler:
             schema-specific information.
         """
         raise NotImplementedError
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint for this schema handler.
+
+        The default covers stateless handlers by class identity; subclasses that
+        store per-instance config (e.g. a processor or options) must override it.
+        """
+        return stable_hash({"kind": type(self).__name__})
+
+    def __repr__(self) -> str:
+        """Return a process-stable repr (the default object repr embeds an address)."""
+        return f"{type(self).__name__}(fingerprint={self.fingerprint()})"

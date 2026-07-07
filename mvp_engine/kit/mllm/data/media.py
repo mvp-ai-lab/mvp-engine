@@ -8,6 +8,7 @@ from typing import Any
 
 import torch
 
+from ._fingerprint import processor_fingerprint, stable_hash
 from .types import MLLMMediaSlot, MLLMSegment
 
 
@@ -52,6 +53,17 @@ class MLLMMediaTypeHandler:
     """
 
     media_type: str
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint for this stateless media type handler.
+
+        Subclasses that store per-instance config must override this to include it.
+        """
+        return stable_hash({"kind": type(self).__name__, "media_type": getattr(self, "media_type", None)})
+
+    def __repr__(self) -> str:
+        """Return a process-stable repr (the default object repr embeds an address)."""
+        return f"{type(self).__name__}(fingerprint={self.fingerprint()})"
 
     def render(
         self,
@@ -140,7 +152,7 @@ class MLLMMediaTypeHandler:
         return {}
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, repr=False)
 class MLLMMediaHandler:
     """Dispatch media lifecycle behavior to registered media-type handlers.
 
@@ -155,6 +167,21 @@ class MLLMMediaHandler:
     def __post_init__(self) -> None:
         """Normalize handler storage."""
         self.handlers = dict(self.handlers)
+
+    def fingerprint(self) -> str:
+        """Return a stable resume fingerprint over processor config and media handlers."""
+        return stable_hash(
+            {
+                "processor": processor_fingerprint(self.processor),
+                "handlers": {
+                    media_type: handler.fingerprint() for media_type, handler in sorted(self.handlers.items())
+                },
+            }
+        )
+
+    def __repr__(self) -> str:
+        """Return a process-stable repr (the dataclass repr embeds the processor address)."""
+        return f"{type(self).__name__}(fingerprint={self.fingerprint()})"
 
     def render(
         self,
