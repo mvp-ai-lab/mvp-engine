@@ -183,10 +183,11 @@ slurmlogs
 .vscode
 .idea
 
-# AI
+# Agent
 CUSTOM.md
 /references
 .codex/*
 !.codex/
 !.codex/agents/
 !.codex/agents/*.toml
+paseo.json
