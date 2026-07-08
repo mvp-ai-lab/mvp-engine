@@ -24,6 +24,28 @@ Use the main repository root's existing `.venv` for Python execution. Do this
 even when the command runs from a round worktree; do not create, sync, or
 activate a separate worktree `.venv`.
 
+## Linked Resources
+
+Each new round worktree must receive links to local resources needed to run the
+task. Link resources after creating the worktree and before handing it to a
+subagent.
+
+Common linked resources:
+
+- `CUSTOM.md` when it exists in the main repository root;
+- `data/` when configs or resource instructions refer to repository-local data;
+- caches, pretrained model directories, checkpoint directories, or external
+  datasets named by the task, config, or resource instructions.
+
+Do not link `.venv`, copy `.venv`, create a new `.venv`, or run dependency sync
+inside a worktree. All worktrees must use the main repository root's existing
+`.venv` for Python commands.
+
+Prefer filesystem links or symlinks over copies so large datasets and model
+artifacts are not duplicated. Treat linked resources as execution-only state:
+record their mapping in `round.yaml`, but do not include resource links or
+resource contents in task diffs.
+
 ## Storage Model
 
 Use separate directories for durable evidence and executable code state:
@@ -90,6 +112,13 @@ paths:
   artifact_dir: outputs/skill-eval-loop/<skill-id>/rounds/<round-id>
   run_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-run
   replay_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-replay
+linked_resources:
+  - worktree_path: CUSTOM.md
+    source_path: <main-repo-root>/CUSTOM.md
+    required: true
+  - worktree_path: data
+    source_path: <main-repo-root>/data
+    required: false
 fresh_user:
   result: passed | failed | blocked
   changed_files: []

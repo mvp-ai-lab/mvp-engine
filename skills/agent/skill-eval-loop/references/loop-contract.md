@@ -32,22 +32,30 @@ They must not see:
    `outputs/skill-eval-loop/<skill-id>/rounds/<round-id>/`.
 4. Create separate run and replay Git worktrees under
    `outputs/skill-eval-loop/<skill-id>/worktrees/`.
-5. Keep artifacts out of the worktrees except for normal repository outputs
+5. Link required local resources into each new worktree before handing it to a
+   subagent. Typical resources include `CUSTOM.md`, `data/`, caches, pretrained
+   model directories, checkpoints, and other paths named by resource
+   instructions or configs.
+6. Do not link, copy, create, sync, or activate a worktree-local `.venv`.
+   Every Python command must use the main repository root's existing `.venv`.
+7. Keep artifacts out of the worktrees except for normal repository outputs
    produced by commands; copy durable evidence into the round artifact
    directory.
-6. Activate and use the main repository root's existing `.venv` for every
+8. Activate and use the main repository root's existing `.venv` for every
    Python command, regardless of whether the command runs from the main checkout
    or a Git worktree.
-7. Run fresh `skill-deployer` in the run worktree.
-8. Collect run diff, logs, validation output, and report under `rounds/<round-id>/run/`.
-9. Run external acceptance commands.
-10. Classify the result.
-11. Patch the skill if the failure is skill-caused.
-12. Gate the patch with `skill-patch-reviewer` when material.
-13. Run replay with a new fresh `skill-deployer` in the replay worktree.
-14. Collect replay diff, logs, validation output, and report under `rounds/<round-id>/replay/`.
-15. Run held-out probes when needed.
-16. Accept, iterate, block, or stop budget.
+9. Run fresh `skill-deployer` in the run worktree.
+10. Collect run diff, logs, validation output, and report under `rounds/<round-id>/run/`.
+11. Run external acceptance commands.
+12. Classify the result.
+13. Patch the skill if the failure is skill-caused.
+14. Gate the patch with `skill-patch-reviewer` when material.
+15. Create or refresh the replay worktree from the updated skill state, then
+    link the same required local resources into it.
+16. Run replay with a new fresh `skill-deployer` in the replay worktree.
+17. Collect replay diff, logs, validation output, and report under `rounds/<round-id>/replay/`.
+18. Run held-out probes when needed.
+19. Accept, iterate, block, or stop budget.
 
 ## Metadata
 

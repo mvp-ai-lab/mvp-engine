@@ -52,6 +52,10 @@ block decisions.
    - Read `references/artifacts.md`.
    - Create the round artifact directory and separate run/replay worktrees under
      `outputs/skill-eval-loop/<skill-id>/`.
+   - Link required local resources into each new round worktree, such as
+     `CUSTOM.md`, `data/`, caches, model paths, or other resource paths named
+     by the task or repository-local instructions.
+   - Do not link, copy, create, or sync `.venv` inside round worktrees.
    - For all Python execution, activate and use the main repository root's
      existing `.venv`, whether the command runs from the main checkout or a
      round worktree.
