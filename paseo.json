@@ -1,6 +1,6 @@
 {
   "worktree": {
-    "setup": "MAIN=/mnt/nvme0/home/c84391361/projects/mvp-engine/main bash -lc 'for n in data CUSTOM.md mvp_engine.egg-info; do [ -e \"./$n\" ] && [ ! -L \"./$n\" ] && echo \"skip existing non-symlink: ./$n\" || { rm -f \"./$n\" && ln -s \"$MAIN/$n\" \"./$n\"; }; done; [ -e \"./main_outputs\" ] && [ ! -L \"./main_outputs\" ] && echo \"skip existing non-symlink: ./main_outputs\" || { rm -f \"./main_outputs\" && ln -s \"$MAIN/outputs\" \"./main_outputs\"; }'"
+    "setup": "MAIN=/mnt/nvme0/home/c84391361/projects/mvp-engine/main bash -lc 'for n in data CUSTOM.md; do [ -e \"./$n\" ] && [ ! -L \"./$n\" ] && echo \"skip existing non-symlink: ./$n\" || { rm -f \"./$n\" && ln -s \"$MAIN/$n\" \"./$n\"; }; done; [ -e \"./outputs\" ] && [ ! -L \"./outputs\" ] && echo \"skip existing non-symlink: ./outputs\" || { rm -f \"./outputs\" && ln -s \"$MAIN/outputs\" \"./outputs\"; }'"
   },
   "metadataGeneration": {
     "branchName": {
