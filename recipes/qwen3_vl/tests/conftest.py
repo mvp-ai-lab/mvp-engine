@@ -12,12 +12,6 @@ sys.path.insert(0, str(project_root))
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Register command-line options consumed by Qwen3-VL smoke tests."""
     parser.addoption(
-        "--run-smoke",
-        action="store_true",
-        default=False,
-        help="Run the GPU/NPU Qwen3-VL smoke test.",
-    )
-    parser.addoption(
         "--world-size",
         type=int,
         default=8,
@@ -29,12 +23,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=[],
         help="OmegaConf dotlist override for smoke tests.",
     )
-
-
-@pytest.fixture
-def run_smoke(request: pytest.FixtureRequest) -> bool:
-    """Return whether the heavyweight smoke test was explicitly requested."""
-    return bool(request.config.getoption("--run-smoke"))
 
 
 @pytest.fixture
