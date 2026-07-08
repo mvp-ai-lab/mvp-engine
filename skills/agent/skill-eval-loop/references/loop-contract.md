@@ -11,7 +11,7 @@ Fresh user and replay subagents may see only:
 - user task;
 - repository instructions;
 - target skill and explicitly linked references;
-- current round worktree;
+- their assigned round worktree (`run` or `replay`);
 - resource instructions, including the main repository root path needed to
   activate the main checkout's `.venv`.
 
@@ -28,20 +28,26 @@ They must not see:
 
 1. Select target skill and task.
 2. Record `baseline_revision` and `target_skill_revision`.
-3. Use the current directory when it is already a Git worktree; otherwise
-   create a fresh worktree and link required local resources.
-4. Activate and use the main repository root's existing `.venv` for every
+3. Create a round artifact directory under
+   `outputs/skill-eval-loop/<skill-id>/rounds/<round-id>/`.
+4. Create separate run and replay Git worktrees under
+   `outputs/skill-eval-loop/<skill-id>/worktrees/`.
+5. Keep artifacts out of the worktrees except for normal repository outputs
+   produced by commands; copy durable evidence into the round artifact
+   directory.
+6. Activate and use the main repository root's existing `.venv` for every
    Python command, regardless of whether the command runs from the main checkout
    or a Git worktree.
-5. Run fresh `skill-deployer`.
-6. Collect diff, logs, validation output, and report.
-7. Run external acceptance commands.
-8. Classify the result.
-9. Patch the skill if the failure is skill-caused.
-10. Gate the patch with `skill-patch-reviewer` when material.
-11. Run replay with a new fresh `skill-deployer`.
-12. Run held-out probes when needed.
-13. Accept, iterate, block, or stop budget.
+7. Run fresh `skill-deployer` in the run worktree.
+8. Collect run diff, logs, validation output, and report under `rounds/<round-id>/run/`.
+9. Run external acceptance commands.
+10. Classify the result.
+11. Patch the skill if the failure is skill-caused.
+12. Gate the patch with `skill-patch-reviewer` when material.
+13. Run replay with a new fresh `skill-deployer` in the replay worktree.
+14. Collect replay diff, logs, validation output, and report under `rounds/<round-id>/replay/`.
+15. Run held-out probes when needed.
+16. Accept, iterate, block, or stop budget.
 
 ## Metadata
 
@@ -52,6 +58,10 @@ They must not see:
 the same commit plus a target skill directory diff id or file hash.
 
 Record both because repository code and skill files can change independently.
+
+`run_worktree` and `replay_worktree` are execution state. `round.yaml`, reports,
+logs, and patch files are durable evidence. Do not rely on a worktree as the
+only record of a round.
 
 ## Failure Taxonomy
 

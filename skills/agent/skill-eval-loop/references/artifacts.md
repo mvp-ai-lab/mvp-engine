@@ -21,32 +21,60 @@ source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test
 ```
 
 Use the main repository root's existing `.venv` for Python execution. Do this
-even when the active round directory is a Git worktree; do not create, sync, or
+even when the command runs from a round worktree; do not create, sync, or
 activate a separate worktree `.venv`.
 
-## Artifact Directory
+## Storage Model
 
-Store each round in a fixed directory. Do not use conversation history as the
-only record.
+Use separate directories for durable evidence and executable code state:
 
 ```text
-outputs/skill-eval-loop/<skill-id>/<round-id>/
-├── round.yaml
-├── skill-deployer-run-report.md
-├── skill-patch-reviewer-report.md
-├── skill-deployer-replay-report.md
-├── diff.patch
-├── acceptance.log
-└── probes/
-    └── skill-plan-prober-<probe-id>.md
+outputs/skill-eval-loop/<skill-id>/
+├── index.yaml
+├── rounds/
+│   └── <round-id>/
+│       ├── round.yaml
+│       ├── run/
+│       │   ├── diff.patch
+│       │   ├── acceptance.log
+│       │   └── skill-deployer-run-report.md
+│       ├── review/
+│       │   └── skill-patch-reviewer-report.md
+│       ├── replay/
+│       │   ├── diff.patch
+│       │   ├── acceptance.log
+│       │   └── skill-deployer-replay-report.md
+│       └── probes/
+│           └── skill-plan-prober-<probe-id>.md
+└── worktrees/
+    ├── <round-id>-run/
+    └── <round-id>-replay/
 ```
 
-`round.yaml` is the authoritative index. Other files hold detailed subagent
-reports, diffs, validation logs, and probe output.
+`rounds/` stores records. `worktrees/` stores the code execution state used by
+subagents. Do not store the only copy of a report, diff, log, or probe result in
+a worktree.
+
+`round.yaml` is the authoritative round index. `index.yaml` is an optional
+skill-level index for listing rounds and their final status.
+
+Create a separate Git worktree for the fresh run and another one for replay.
+The replay worktree must start from the updated skill state and must not reuse
+the run worktree. Unaccepted deployer task code remains only in its worktree and
+captured `diff.patch`; it is not promoted to the main skill state.
+
+Worktrees must live on storage visible to any required scheduler or compute
+node. Do not use `/tmp` for replay, smoke, or distributed validation worktrees.
+
+## Artifact Files
 
 Name subagent report files after the Codex agent name. When one agent is reused
 for multiple phases, add the phase after the agent name, such as
 `skill-deployer-run-report.md` and `skill-deployer-replay-report.md`.
+
+Store run and replay evidence separately. Put fresh run files under `run/`,
+reviewer files under `review/`, replay files under `replay/`, and held-out probe
+outputs under `probes/`.
 
 ## Report Schema
 
@@ -58,12 +86,18 @@ round_id: <stable id>
 baseline_revision: <git rev>
 skill_revision_before: <git rev or diff id>
 skill_revision_after: <git rev or diff id>
+paths:
+  artifact_dir: outputs/skill-eval-loop/<skill-id>/rounds/<round-id>
+  run_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-run
+  replay_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-replay
 fresh_user:
   result: passed | failed | blocked
   changed_files: []
   commands: []
   blockers: []
 evidence:
+  run_diff: run/diff.patch
+  replay_diff: replay/diff.patch
   diff_summary: []
   test_output_summary: []
   acceptance: passed | failed | blocked

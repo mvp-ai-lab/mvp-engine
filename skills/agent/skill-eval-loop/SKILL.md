@@ -49,18 +49,19 @@ block decisions.
 
 1. Prepare a round.
    - Read `references/loop-contract.md`.
-   - Use the current directory when it is already a Git worktree; otherwise
-     create a fresh worktree and link required resources.
+   - Read `references/artifacts.md`.
+   - Create the round artifact directory and separate run/replay worktrees under
+     `outputs/skill-eval-loop/<skill-id>/`.
    - For all Python execution, activate and use the main repository root's
-     existing `.venv`, whether the round runs in the main checkout or a
-     worktree.
+     existing `.venv`, whether the command runs from the main checkout or a
+     round worktree.
    - Record `baseline_revision` and `target_skill_revision`.
    - Define acceptance commands from the target skill's validation guidance,
      repository templates, or user-provided criteria.
 
 2. Run `skill-deployer` as a fresh user.
    - Give it only the user task, repository instructions, target skill, linked
-     skill references, current worktree, and resource instructions.
+     skill references, the run worktree, and resource instructions.
    - Tell it to source the main repository root's `.venv` for Python commands,
      including when its working directory is a Git worktree.
    - Do not give it oracle material, previous round reports, reviewer findings,
@@ -70,9 +71,8 @@ block decisions.
      `missing_test_guidance`.
 
 3. Collect evidence.
-   - Read `references/artifacts.md`.
-   - Save diff, logs, test output, subagent reports, and `round.yaml` under the
-     round artifact directory.
+   - Save run diff, logs, test output, subagent report, and `round.yaml` under
+     the round artifact directory.
    - Run or collect acceptance commands; do not rely only on the deployer's
      self-report.
 
@@ -96,9 +96,11 @@ block decisions.
      scaffolds, or generic workflow text.
 
 7. Replay.
-   - Run a new fresh `skill-deployer` with the updated skill and normal task
-     context.
+   - Run a new fresh `skill-deployer` in the replay worktree with the updated
+     skill and normal task context.
    - Do not give it failure summaries, reviewer briefs, or patch rationale.
+   - Save replay diff, logs, test output, and report separately from run
+     evidence.
    - Accept the patch only if replay and required gates/probes pass.
 
 8. Stop or iterate.
@@ -112,7 +114,7 @@ Return a concise summary with:
 
 - status: `success`, `needs_next_round`, `blocked`, or `stopped_budget`;
 - target skill and task;
-- artifact directory;
+- round artifact directory and run/replay worktree paths;
 - skill files changed and why the change is general;
 - acceptance commands and results;
 - reviewer/probe/replay results;
@@ -122,7 +124,7 @@ Return a concise summary with:
 
 - `references/loop-contract.md`: context boundaries, round flow, metadata, and
   failure taxonomy.
-- `references/artifacts.md`: artifact directory layout, acceptance commands,
-  and `round.yaml` schema.
+- `references/artifacts.md`: code/worktree storage, artifact directory layout,
+  acceptance commands, and `round.yaml` schema.
 - `references/gates-and-probes.md`: reviewer gate, L0 plan probe, equivalence
   classes, and stop criteria.
