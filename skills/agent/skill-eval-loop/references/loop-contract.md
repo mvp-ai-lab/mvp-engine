@@ -22,7 +22,9 @@ Fresh user and replay subagents may see only:
 - target skill and explicitly linked references;
 - their assigned round worktree (`run` or `replay`);
 - resource instructions, including the main repository root path needed to
-  activate the main checkout's `.venv`.
+  activate the main checkout's `.venv`;
+- the allowed execution context manifest or excerpt for their assigned
+  worktree.
 
 They must not see:
 
@@ -38,31 +40,35 @@ They must not see:
 
 1. Select target skill and task.
 2. Record `baseline_revision` and `target_skill_revision`.
-3. Prepare artifact directories, run/replay worktrees, linked resources,
+3. Resolve execution context and write `execution-context.yaml` according to
+   `references/artifacts.md`.
+4. Prepare artifact directories, run/replay worktrees, linked resources,
    acceptance commands, and environment handling according to
    `references/artifacts.md`.
-4. Extract behavior-level invariants into `invariants.yaml` according to
+5. Extract behavior-level invariants into `invariants.yaml` according to
    `references/oracle-and-invariants.md`.
-5. Run fresh `skill-deployer` in the run worktree.
-6. Collect run diff, installed tests, configured knobs, smoke/parity logs,
+6. Run fresh `skill-deployer` in the run worktree with the allowed subset of
+   `execution-context.yaml`.
+7. Collect run diff, installed tests, configured knobs, smoke/parity logs,
    validation output, acceptance output, and deployer report under
    `rounds/<round-id>/run/`.
-7. Build `coverage-matrix.yaml` and `adequacy-report.md` according to
+8. Build `coverage-matrix.yaml` and `adequacy-report.md` according to
    `references/test-adequacy.md`.
-8. Run oracle semantic review when oracle/reference material exists.
-9. Run negative controls or mutations in the mutation worktree according to
+9. Run oracle semantic review when oracle/reference material exists.
+10. Run negative controls or mutations in the mutation worktree according to
    `references/test-adequacy.md`.
-10. Classify the result with the failure taxonomy below.
-11. Patch the skill if the failure is skill-caused.
-12. Gate the patch and run held-out probes according to
+11. Classify the result with the failure taxonomy below.
+12. Patch the skill if the failure is skill-caused.
+13. Gate the patch and run held-out probes according to
     `references/gates-and-probes.md`.
-13. Create or refresh the replay worktree from the updated skill state.
-14. Run replay with a new fresh `skill-deployer` in the replay worktree.
-15. Collect replay diff, logs, validation output, acceptance output, and report
+14. Create or refresh the replay worktree from the updated skill state.
+15. Run replay with a new fresh `skill-deployer` in the replay worktree with
+    the allowed subset of `execution-context.yaml`.
+16. Collect replay diff, logs, validation output, acceptance output, and report
     under `rounds/<round-id>/replay/`.
-16. Re-run adequacy, mutation, and oracle semantic review gates against replay
+17. Re-run adequacy, mutation, and oracle semantic review gates against replay
     evidence when applicable.
-17. Accept, iterate, block, or stop budget according to
+18. Accept, iterate, block, or stop budget according to
     `references/gates-and-probes.md`.
 
 ## Metadata
@@ -75,9 +81,9 @@ the same commit plus a target skill directory diff id or file hash.
 
 Record both because repository code and skill files can change independently.
 
-`run_worktree` and `replay_worktree` are execution state. `round.yaml`, reports,
-logs, and patch files are durable evidence. Do not rely on a worktree as the
-only record of a round.
+`run_worktree`, `mutation_worktree`, and `replay_worktree` are execution state.
+`round.yaml`, `execution-context.yaml`, reports, logs, and patch files are
+durable evidence. Do not rely on a worktree as the only record of a round.
 
 `invariants.yaml`, `coverage-matrix.yaml`, `adequacy-report.md`, oracle review
 notes, and mutation results are durable evidence. A round cannot be marked
@@ -91,6 +97,9 @@ successful if these artifacts show a critical uncovered invariant.
   existing kit, helper, test template, or repository capability.
 - `missing_test_guidance`: the skill did not describe which validation to
   install or run.
+- `execution_context_unresolved`: the harness did not resolve a usable
+  artifact root, Python environment, required resource link, or worktree
+  strategy before delegating to a deployer.
 - `weak_or_gameable_validation`: tests can pass while the real invariant is not
   satisfied.
 - `test_adequacy_gap`: a critical invariant has no proof in the installed test

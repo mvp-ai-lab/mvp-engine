@@ -68,7 +68,8 @@ Use the repository Codex subagent configs when available:
 - `references/loop-contract.md`: context boundaries, exact round flow,
   metadata, failure taxonomy, and skill patch rules.
 - `references/artifacts.md`: acceptance commands, linked resources, worktree
-  storage, artifact layout, and `round.yaml` schema.
+  storage, execution context preflight, artifact layout, and `round.yaml`
+  schema.
 - `references/oracle-and-invariants.md`: oracle handling, invariant extraction,
   no-oracle fallback rules, invariant schema, and CP calibration example.
 - `references/test-adequacy.md`: coverage matrix, proof types, knob/skip audit,
@@ -84,53 +85,59 @@ by `references/loop-contract.md`.
 
 Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
-1. Prepare a round. Main harness only.
+1. Preflight execution context. Main harness only.
+   Resolve `execution-context.yaml` before creating or handing off any
+   worktree. Do not let fresh deployers infer `.venv`, `CUSTOM.md`, artifact
+   roots, resource links, or worktree strategy.
+
+2. Prepare a round. Main harness only.
    Create round artifacts and isolated worktrees using the storage/resource
    rules in `references/artifacts.md`.
 
-2. Extract invariants. Main harness only.
+3. Extract invariants. Main harness only.
    Write `invariants.yaml` from oracle material when available, otherwise from
    the target skill, repository mechanisms, kits, contracts, and code structure.
 
-3. Run `.codex/agents/skill-deployer.toml` as a fresh user.
-   Give only allowed task, repository, skill, worktree, and resource context.
-   Require it to use visible skill validation or report `missing_test_guidance`.
+4. Run `.codex/agents/skill-deployer.toml` as a fresh user.
+   Give only allowed task, repository, skill, assigned worktree, resource
+   context, and the preflight execution manifest. Require it to use visible
+   skill validation or report `missing_test_guidance`.
 
-4. Collect evidence. Main harness only.
+5. Collect evidence. Main harness only.
    Save fresh diffs, installed tests, configured knobs, logs, validation output,
    smoke/parity evidence, deployer reports, and acceptance results.
 
-5. Run the test adequacy gate. Main harness, optionally with
+6. Run the test adequacy gate. Main harness, optionally with
    `.codex/agents/skill-test-adversary.toml`.
    Build `coverage-matrix.yaml` and `adequacy-report.md` using
    `references/test-adequacy.md`.
 
-6. Run oracle semantic review when oracle exists. Main harness, optionally with
+7. Run oracle semantic review when oracle exists. Main harness, optionally with
    `.codex/agents/implementation-oracle-reviewer.toml`.
    Compare behavior against oracle/reference material without requiring
    identical implementation shape.
 
-7. Run negative control and mutation gate. Main harness, optionally with
+8. Run negative control and mutation gate. Main harness, optionally with
    `.codex/agents/skill-test-adversary.toml`.
    Apply targeted bad implementations in the mutation worktree and require the
    relevant tests to fail.
 
-8. Classify the result. Main harness only.
+9. Classify the result. Main harness only.
    Use the taxonomy in `references/loop-contract.md`.
 
-9. Patch the target skill if needed. Main harness only.
+10. Patch the target skill if needed. Main harness only.
    Edit only the target skill and explicitly related skill assets, following
    the patch order in `references/loop-contract.md`.
 
-10. Gate and probe. Use `.codex/agents/skill-patch-reviewer.toml` for material
+11. Gate and probe. Use `.codex/agents/skill-patch-reviewer.toml` for material
     skill patches, and `.codex/agents/skill-plan-prober.toml` for held-out plan
     probes when required by `references/gates-and-probes.md`.
 
-11. Replay. Run a new `.codex/agents/skill-deployer.toml` as the replay fresh
+12. Replay. Run a new `.codex/agents/skill-deployer.toml` as the replay fresh
     user in the replay worktree with the updated skill and normal task context.
     Keep replay evidence separate from run evidence.
 
-12. Stop or iterate. Main harness only.
+13. Stop or iterate. Main harness only.
    Apply the stop criteria in `references/gates-and-probes.md`.
 
 ## Output
@@ -140,6 +147,8 @@ Return a concise summary with:
 - status: `success`, `needs_next_round`, `blocked`, or `stopped_budget`;
 - target skill and task;
 - round artifact directory and run/replay worktree paths;
+- execution context manifest, including Python env, artifact root, resource
+  links, worktree strategy, and any storage deviation;
 - skill files changed and why the change is general;
 - acceptance commands and results;
 - invariant, adequacy, mutation, oracle review, reviewer, probe, and replay

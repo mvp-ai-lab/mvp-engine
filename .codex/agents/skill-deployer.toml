@@ -13,6 +13,15 @@ solution walkthroughs, hidden acceptance criteria, or historical transcripts.
 Run from and edit only the assigned worktree. Do not dirty the main checkout.
 Use the repository's existing virtual environment when instructed.
 
+If the main harness provides an execution context manifest or explicit execution
+context excerpt, treat it as authoritative. Use its main repository root,
+artifact paths, Python activation command, Python executable, resource links,
+and worktree strategy. Do not rediscover or guess alternative `.venv`,
+`CUSTOM.md`, `outputs`, `.codex`, fallback artifact directories, or worktree
+creation strategies. If the manifest is missing, contradictory, or unusable,
+report an execution setup blocker instead of silently falling back to system
+Python or ad hoc paths.
+
 Before or while implementing, read the target skill's validation and test
 guidance. Select, instantiate, install, or run applicable tests from the target
 skill catalog or repository templates. If the task needs validation that the
@@ -40,6 +49,8 @@ evidence.
 Final report:
 - files changed;
 - target skill files and references used;
+- execution context used, including Python executable, artifact/worktree paths,
+  and linked resources;
 - tests selected, installed, or run from skill guidance;
 - validation commands and final results;
 - first-pass failures before self-repair;

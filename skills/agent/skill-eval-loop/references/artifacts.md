@@ -2,8 +2,9 @@
 
 ## Scope
 
-This file owns acceptance command selection, linked resources, code/worktree
-storage, durable artifact layout, and `round.yaml` schema.
+This file owns acceptance command selection, linked resources, execution context
+preflight, code/worktree storage, durable artifact layout, and `round.yaml`
+schema.
 
 It does not decide semantic success, classify failures, define invariant
 content, or describe reviewer/probe policy.
@@ -31,6 +32,44 @@ source <main-repo-root>/.venv/bin/activate && pytest recipes/<recipe>/tests/test
 Use the main repository root's existing `.venv` for Python execution. Do this
 even when the command runs from a round worktree; do not create, sync, or
 activate a separate worktree `.venv`.
+
+Do not fall back to system Python unless the user explicitly allows it. If
+`<main-repo-root>/.venv/bin/python` is missing or not executable, classify the
+round as a resource/setup blocker before handing work to a deployer.
+
+## Execution Context Preflight
+
+Before creating round worktrees or calling subagents, the main harness must
+resolve the execution context and save it as `execution-context.yaml`.
+
+The manifest is authoritative for fresh deployers. They should use it rather
+than rediscovering `.venv`, `CUSTOM.md`, artifact roots, resource links, or
+worktree strategy.
+
+Preflight must verify:
+
+- `main_repo_root` and current checkout root;
+- artifact root, including whether the default `outputs/skill-eval-loop/...`
+  path is writable;
+- run, mutation, and replay worktree paths;
+- Python activation command and executable path from the main repository
+  `.venv`;
+- `CUSTOM.md` status: linked, absent, unreadable, or blocked;
+- linked resources such as `data/`, caches, checkpoints, pretrained model
+  directories, and external datasets;
+- whether `git worktree add` works with the current `.git` permissions.
+
+Default artifact root is `outputs/skill-eval-loop/<skill-id>/`. If it is a
+symlink or path that is not writable, the harness may choose a writable fallback
+on shared storage, but must record `storage_deviation` in `round.yaml` and in
+`execution-context.yaml`. Do not let fresh deployers probe `.codex`,
+`.skill-eval-loop`, or other fallback paths themselves.
+
+Default worktree strategy is `git_worktree`. If `.git` metadata is read-only,
+the harness should retry worktree creation with the available escalated mode.
+If that still fails, either block the round or record an explicit fallback
+strategy. A fallback such as `archive_copy` weakens replay equivalence and must
+be visible in `round.yaml`.
 
 ## Linked Resources
 
@@ -64,6 +103,7 @@ outputs/skill-eval-loop/<skill-id>/
 ├── rounds/
 │   └── <round-id>/
 │       ├── round.yaml
+│       ├── execution-context.yaml
 │       ├── invariants.yaml
 │       ├── coverage-matrix.yaml
 │       ├── adequacy-report.md
@@ -108,6 +148,10 @@ a worktree.
 
 `round.yaml` is the authoritative round index. `index.yaml` is an optional
 skill-level index for listing rounds and their final status.
+
+`execution-context.yaml` is the authoritative environment manifest for the
+round. The deployer prompt may include the subset needed to run the assigned
+worktree, but the full file is harness-owned evidence.
 
 Create a separate Git worktree for the fresh run and another one for replay.
 The replay worktree must start from the updated skill state and must not reuse
@@ -155,16 +199,38 @@ baseline_revision: <git rev>
 skill_revision_before: <git rev or diff id>
 skill_revision_after: <git rev or diff id>
 paths:
+  main_repo_root: <absolute path>
+  current_checkout_root: <absolute path>
+  artifact_root: outputs/skill-eval-loop/<skill-id>
   artifact_dir: outputs/skill-eval-loop/<skill-id>/rounds/<round-id>
   run_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-run
   mutation_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-mutation
   replay_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-replay
+execution_context:
+  file: execution-context.yaml
+  resolved: true | false
+  python:
+    activate: source <main-repo-root>/.venv/bin/activate
+    executable: <main-repo-root>/.venv/bin/python
+    status: available | missing | blocked
+    system_python_allowed: false
+  storage:
+    default_artifact_root: outputs/skill-eval-loop/<skill-id>
+    artifact_root_writable: true | false
+    fallback_used: true | false
+    storage_deviation: <none or reason>
+  git:
+    worktree_strategy: git_worktree | archive_copy | blocked
+    escalated_retry_used: true | false
+    fallback_reason: <none or reason>
 linked_resources:
   - worktree_path: CUSTOM.md
     source_path: <main-repo-root>/CUSTOM.md
+    status: linked | absent | unreadable | blocked
     required: true
   - worktree_path: data
     source_path: <main-repo-root>/data
+    status: linked | absent | unreadable | blocked
     required: false
 invariants:
   source: oracle | derived | mixed
