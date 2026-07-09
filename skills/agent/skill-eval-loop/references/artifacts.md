@@ -1,5 +1,13 @@
 # Artifacts And Acceptance
 
+## Scope
+
+This file owns acceptance command selection, linked resources, code/worktree
+storage, durable artifact layout, and `round.yaml` schema.
+
+It does not decide semantic success, classify failures, define invariant
+content, or describe reviewer/probe policy.
+
 ## Acceptance Commands
 
 `acceptance commands` are the main harness's external pass/fail checks. A fresh
@@ -56,20 +64,41 @@ outputs/skill-eval-loop/<skill-id>/
 ├── rounds/
 │   └── <round-id>/
 │       ├── round.yaml
+│       ├── invariants.yaml
+│       ├── coverage-matrix.yaml
+│       ├── adequacy-report.md
 │       ├── run/
 │       │   ├── diff.patch
 │       │   ├── acceptance.log
+│       │   ├── smoke.log
+│       │   ├── parity.log
+│       │   ├── installed-tests.yaml
+│       │   ├── configured-knobs.yaml
+│       │   ├── fixtures/
 │       │   └── skill-deployer-run-report.md
+│       ├── oracle/
+│       │   ├── semantic-review.md
+│       │   └── oracle-diff-summary.md
+│       ├── mutations/
+│       │   ├── <mutation-id>.patch
+│       │   ├── <mutation-id>.log
+│       │   └── mutation-summary.yaml
 │       ├── review/
 │       │   └── skill-patch-reviewer-report.md
 │       ├── replay/
 │       │   ├── diff.patch
 │       │   ├── acceptance.log
+│       │   ├── smoke.log
+│       │   ├── parity.log
+│       │   ├── installed-tests.yaml
+│       │   ├── configured-knobs.yaml
+│       │   ├── fixtures/
 │       │   └── skill-deployer-replay-report.md
 │       └── probes/
 │           └── skill-plan-prober-<probe-id>.md
 └── worktrees/
     ├── <round-id>-run/
+    ├── <round-id>-mutation/
     └── <round-id>-replay/
 ```
 
@@ -85,6 +114,9 @@ The replay worktree must start from the updated skill state and must not reuse
 the run worktree. Unaccepted deployer task code remains only in its worktree and
 captured `diff.patch`; it is not promoted to the main skill state.
 
+Use a separate mutation worktree for negative controls. Treat it as disposable
+execution state; durable mutation evidence lives under `mutations/`.
+
 Worktrees must live on storage visible to any required scheduler or compute
 node. Do not use `/tmp` for replay, smoke, or distributed validation worktrees.
 
@@ -95,8 +127,22 @@ for multiple phases, add the phase after the agent name, such as
 `skill-deployer-run-report.md` and `skill-deployer-replay-report.md`.
 
 Store run and replay evidence separately. Put fresh run files under `run/`,
-reviewer files under `review/`, replay files under `replay/`, and held-out probe
-outputs under `probes/`.
+oracle review under `oracle/`, mutation evidence under `mutations/`, reviewer
+files under `review/`, replay files under `replay/`, and held-out probe outputs
+under `probes/`.
+
+Save `installed-tests.yaml` and `configured-knobs.yaml` whenever the deployer
+adds tests, selects templates, sets model-family fields, configures smoke hooks,
+or chooses task-specific validation flags. These files let the harness detect
+tests that passed only because a required knob was missing and the test silently
+skipped.
+
+Save smoke logs, parity logs, and generated fixtures when produced by the run or
+replay. Do not rely on terminal scrollback as the only record.
+
+`oracle-diff-summary.md` is for the harness only. Summarize behavior-level
+differences; do not paste full oracle diffs into reusable skill files or fresh
+deployer prompts.
 
 ## Report Schema
 
@@ -111,6 +157,7 @@ skill_revision_after: <git rev or diff id>
 paths:
   artifact_dir: outputs/skill-eval-loop/<skill-id>/rounds/<round-id>
   run_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-run
+  mutation_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-mutation
   replay_worktree: outputs/skill-eval-loop/<skill-id>/worktrees/<round-id>-replay
 linked_resources:
   - worktree_path: CUSTOM.md
@@ -119,6 +166,19 @@ linked_resources:
   - worktree_path: data
     source_path: <main-repo-root>/data
     required: false
+invariants:
+  source: oracle | derived | mixed
+  file: invariants.yaml
+test_adequacy:
+  result: passed | failed | blocked
+  report: adequacy-report.md
+  uncovered_invariants: []
+oracle_review:
+  result: passed | failed | not_run
+  report: oracle/semantic-review.md
+mutations:
+  result: passed | failed | not_run
+  survived: []
 fresh_user:
   result: passed | failed | blocked
   changed_files: []

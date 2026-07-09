@@ -1,5 +1,13 @@
 # Gates And Probes
 
+## Scope
+
+This file owns reviewer gates, held-out probe levels, equivalence classes, and
+stop criteria.
+
+It does not define artifact layout, context visibility, invariant extraction,
+coverage matrix fields, or mutation examples.
+
 ## Fresh Reviewer Gate
 
 Run `.codex/agents/skill-patch-reviewer.toml` for material skill patches,
@@ -16,10 +24,22 @@ Reviewer checks:
 
 - patch is not overfit to the current case;
 - tests encode reusable invariants rather than branch-specific diffs;
+- tests cover the critical invariants recorded in `invariants.yaml`;
+- tests do not silently pass when required knobs, model-family fields, fixtures,
+  or smoke hooks are unconfigured;
 - runtime, parity, distributed, or resource claims are not downgraded to static
   existence checks;
+- new tests do not copy oracle diff shape or current branch-specific answers;
 - missing validation is reported as `missing_test_guidance`;
 - skill files remain discoverable to a fresh `skill-deployer`.
+
+## Required Gates
+
+Before applying stop criteria, run the gates owned by the relevant references:
+
+- test adequacy and mutation gates: `references/test-adequacy.md`;
+- oracle semantic gate: `references/oracle-and-invariants.md`;
+- reviewer gate and held-out probes: this file.
 
 ## Held-Out Probe Levels
 
@@ -88,15 +108,25 @@ Examples:
 
 Success:
 
-- replay fresh subagent passes acceptance;
-- fresh reviewer has no unresolved skill-caused finding;
+- fresh deployer completes the implementation;
+- visible tests pass;
+- test adequacy gate passes;
+- oracle semantic review passes when oracle/reference material exists;
+- mutation gate passes for critical negative controls;
+- fresh reviewer has no unresolved skill-caused finding when a skill patch
+  exists;
+- replay fresh subagent passes visible tests, adequacy gate, mutation gate, and
+  oracle semantic review when applicable;
 - required cheap held-out probes pass or only expose accepted non-blocking
   issues;
+- no critical invariant remains uncovered;
 - user and replay subagents did not need hidden oracle detail.
 
 Needs another round:
 
-- replay fails, but the failure can be converted into a reusable skill artifact.
+- replay fails, but the failure can be converted into a reusable skill artifact;
+- tests pass but adequacy, oracle review, mutation, or reviewer gates expose a
+  reusable skill/test/reference/scaffold gap.
 
 Blocked:
 

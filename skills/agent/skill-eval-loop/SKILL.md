@@ -15,6 +15,23 @@ Treat the skill as the durable interface. A lesson may reach the next fresh
 agent only through skill files, references, tests, scaffolds, or visible
 validation docs.
 
+Default to distrust: the target skill, its references, and its test catalog are
+all under evaluation. A passing test suite is not success unless the harness can
+show that the tests cover the key behavior invariants and reject plausible bad
+implementations.
+
+## Operating Principles
+
+- The main agent is the harness. It owns state, artifacts, failure
+  classification, skill edits, and final accept/block decisions.
+- Enforce the fresh-context visibility rules in
+  `references/loop-contract.md`.
+- Correctness is defined by behavior invariants. Tests are accepted only when
+  they prove those invariants and fail on plausible bad implementations.
+- Skill patches must encode reusable guidance in target skill files,
+  references, tests, scaffolds, or validation docs. Do not encode oracle diffs,
+  round history, or current-recipe answers.
+
 ## Inputs
 
 Identify these before starting:
@@ -40,77 +57,81 @@ Use the repository Codex subagent configs when available:
   generality, test integrity, and prompt-leakage safety.
 - `.codex/agents/skill-plan-prober.toml`: read-only L0 held-out probe for an
   unseen recipe.
+- `.codex/agents/implementation-oracle-reviewer.toml` when available:
+  read-only semantic reviewer for comparing fresh behavior against oracle or
+  reference behavior without requiring identical diffs.
+- `.codex/agents/skill-test-adversary.toml` when available: adversarial
+  reviewer for adequacy gaps, gameable tests, and negative controls.
 
-The main agent is the harness and must not pretend to be the fresh user. It
-owns state, artifacts, failure classification, skill edits, and final accept or
-block decisions.
+## File Map
 
-## Workflow
+- `references/loop-contract.md`: context boundaries, exact round flow,
+  metadata, failure taxonomy, and skill patch rules.
+- `references/artifacts.md`: acceptance commands, linked resources, worktree
+  storage, artifact layout, and `round.yaml` schema.
+- `references/oracle-and-invariants.md`: oracle handling, invariant extraction,
+  no-oracle fallback rules, invariant schema, and CP calibration example.
+- `references/test-adequacy.md`: coverage matrix, proof types, knob/skip audit,
+  mutation gate, and adequacy failure handling.
+- `references/gates-and-probes.md`: reviewer gate, held-out probes,
+  equivalence classes, and stop criteria.
 
-1. Prepare a round.
-   - Read `references/loop-contract.md`.
-   - Read `references/artifacts.md`.
-   - Create the round artifact directory and separate run/replay worktrees under
-     `outputs/skill-eval-loop/<skill-id>/`.
-   - Link required local resources into each new round worktree, such as
-     `CUSTOM.md`, `data/`, caches, model paths, or other resource paths named
-     by the task or repository-local instructions.
-   - Do not link, copy, create, or sync `.venv` inside round worktrees.
-   - For all Python execution, activate and use the main repository root's
-     existing `.venv`, whether the command runs from the main checkout or a
-     round worktree.
-   - Record `baseline_revision` and `target_skill_revision`.
-   - Define acceptance commands from the target skill's validation guidance,
-     repository templates, or user-provided criteria.
+Read the relevant reference before executing that phase. Do not duplicate
+reference details in prompts to fresh deployers; pass only the context allowed
+by `references/loop-contract.md`.
 
-2. Run `skill-deployer` as a fresh user.
-   - Give it only the user task, repository instructions, target skill, linked
-     skill references, the run worktree, and resource instructions.
-   - Tell it to source the main repository root's `.venv` for Python commands,
-     including when its working directory is a Git worktree.
-   - Do not give it oracle material, previous round reports, reviewer findings,
-     patch rationale, hidden acceptance criteria, or expected diffs.
-   - Require it to select, instantiate, install, or run tests from the target
-     skill's validation guidance. If the guidance is missing, it must report
-     `missing_test_guidance`.
+## Workflow Map
 
-3. Collect evidence.
-   - Save run diff, logs, test output, subagent report, and `round.yaml` under
-     the round artifact directory.
-   - Run or collect acceptance commands; do not rely only on the deployer's
-     self-report.
+Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
-4. Classify the result.
-   - Use the taxonomy in `references/loop-contract.md`.
-   - Decide whether the failure is skill-caused, resource-caused, repository
-     code-caused, out of scope, or already passing.
+1. Prepare a round. Main harness only.
+   Create round artifacts and isolated worktrees using the storage/resource
+   rules in `references/artifacts.md`.
 
-5. Patch the skill if needed.
-   - Edit only the target skill and explicitly related skill assets.
-   - Prefer executable tests, assertion templates, activation rules,
-     references, and scaffolds before changing `SKILL.md` prose.
-   - Do not paste round implementations, oracle diffs, or round history into
-     the skill.
+2. Extract invariants. Main harness only.
+   Write `invariants.yaml` from oracle material when available, otherwise from
+   the target skill, repository mechanisms, kits, contracts, and code structure.
 
-6. Gate and probe.
-   - Read `references/gates-and-probes.md`.
-   - Run `skill-patch-reviewer` for material skill patches.
-   - Run `skill-plan-prober` as a cheap held-out check when generality risk is
-     low or when the patch changes tests, activation rules, references,
-     scaffolds, or generic workflow text.
+3. Run `.codex/agents/skill-deployer.toml` as a fresh user.
+   Give only allowed task, repository, skill, worktree, and resource context.
+   Require it to use visible skill validation or report `missing_test_guidance`.
 
-7. Replay.
-   - Run a new fresh `skill-deployer` in the replay worktree with the updated
-     skill and normal task context.
-   - Do not give it failure summaries, reviewer briefs, or patch rationale.
-   - Save replay diff, logs, test output, and report separately from run
-     evidence.
-   - Accept the patch only if replay and required gates/probes pass.
+4. Collect evidence. Main harness only.
+   Save fresh diffs, installed tests, configured knobs, logs, validation output,
+   smoke/parity evidence, deployer reports, and acceptance results.
 
-8. Stop or iterate.
-   - Stop on success, budget exhaustion, hard blockers, or repeated unresolved
-     failure classes.
-   - Otherwise start another round with fresh subagents and updated skill files.
+5. Run the test adequacy gate. Main harness, optionally with
+   `.codex/agents/skill-test-adversary.toml`.
+   Build `coverage-matrix.yaml` and `adequacy-report.md` using
+   `references/test-adequacy.md`.
+
+6. Run oracle semantic review when oracle exists. Main harness, optionally with
+   `.codex/agents/implementation-oracle-reviewer.toml`.
+   Compare behavior against oracle/reference material without requiring
+   identical implementation shape.
+
+7. Run negative control and mutation gate. Main harness, optionally with
+   `.codex/agents/skill-test-adversary.toml`.
+   Apply targeted bad implementations in the mutation worktree and require the
+   relevant tests to fail.
+
+8. Classify the result. Main harness only.
+   Use the taxonomy in `references/loop-contract.md`.
+
+9. Patch the target skill if needed. Main harness only.
+   Edit only the target skill and explicitly related skill assets, following
+   the patch order in `references/loop-contract.md`.
+
+10. Gate and probe. Use `.codex/agents/skill-patch-reviewer.toml` for material
+    skill patches, and `.codex/agents/skill-plan-prober.toml` for held-out plan
+    probes when required by `references/gates-and-probes.md`.
+
+11. Replay. Run a new `.codex/agents/skill-deployer.toml` as the replay fresh
+    user in the replay worktree with the updated skill and normal task context.
+    Keep replay evidence separate from run evidence.
+
+12. Stop or iterate. Main harness only.
+   Apply the stop criteria in `references/gates-and-probes.md`.
 
 ## Output
 
@@ -121,14 +142,6 @@ Return a concise summary with:
 - round artifact directory and run/replay worktree paths;
 - skill files changed and why the change is general;
 - acceptance commands and results;
-- reviewer/probe/replay results;
+- invariant, adequacy, mutation, oracle review, reviewer, probe, and replay
+  results;
 - unresolved findings and next action.
-
-## Read On Demand
-
-- `references/loop-contract.md`: context boundaries, round flow, metadata, and
-  failure taxonomy.
-- `references/artifacts.md`: code/worktree storage, artifact directory layout,
-  acceptance commands, and `round.yaml` schema.
-- `references/gates-and-probes.md`: reviewer gate, L0 plan probe, equivalence
-  classes, and stop criteria.
