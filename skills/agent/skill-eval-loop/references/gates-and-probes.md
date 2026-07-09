@@ -106,6 +106,11 @@ Examples:
 
 ## Stop Criteria
 
+Apply the loop state machine in `references/loop-contract.md` before producing
+a final report. `needs_next_round`, `review_failed`, `stale_run`, and
+`resource_pending` are non-terminal states defined there and are not stop
+criteria while budget remains.
+
 Success:
 
 - fresh deployer completes the implementation;
@@ -121,12 +126,6 @@ Success:
   issues;
 - no critical invariant remains uncovered;
 - user and replay subagents did not need hidden oracle detail.
-
-Needs another round:
-
-- replay fails, but the failure can be converted into a reusable skill artifact;
-- tests pass but adequacy, oracle review, mutation, or reviewer gates expose a
-  reusable skill/test/reference/scaffold gap.
 
 Blocked:
 

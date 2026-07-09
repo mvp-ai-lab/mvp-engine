@@ -67,15 +67,24 @@ Use the repository Codex subagent configs when available:
 
 - `references/loop-contract.md`: context boundaries, exact round flow,
   metadata, failure taxonomy, and skill patch rules.
-- `references/artifacts.md`: acceptance commands, linked resources, worktree
-  storage, execution context preflight, artifact layout, and `round.yaml`
-  schema.
+- `references/execution-context.md`: main `.venv` resolution, compute
+  preflight, linked resources, scratch paths, and worktree strategy.
+- `references/artifacts.md`: acceptance commands, durable artifact layout, and
+  `round.yaml` summary schema.
 - `references/oracle-and-invariants.md`: oracle handling, invariant extraction,
   no-oracle fallback rules, invariant schema, and CP calibration example.
 - `references/test-adequacy.md`: coverage matrix, proof types, knob/skip audit,
   mutation gate, and adequacy failure handling.
 - `references/gates-and-probes.md`: reviewer gate, held-out probes,
   equivalence classes, and stop criteria.
+- `scripts/init_round.py`: create round artifact directories and starter
+  `round.yaml`.
+- `scripts/prepare_execution_context.py`: resolve `.venv`, resources, compute
+  hints, worktree paths, and deployer handoff files.
+- `scripts/link_round_resources.py`: link declared resources into run,
+  mutation, and replay worktrees.
+- `scripts/validate_round_artifacts.py`: validate mechanical artifact and
+  handoff structure.
 
 Read the relevant reference before executing that phase. Do not duplicate
 reference details in prompts to fresh deployers; pass only the context allowed
@@ -86,13 +95,14 @@ by `references/loop-contract.md`.
 Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
 1. Preflight execution context. Main harness only.
-   Resolve `execution-context.yaml` before creating or handing off any
-   worktree, including the main `.venv` path. Do not let fresh deployers infer
-   `.venv`, `CUSTOM.md`, artifact roots, resource links, or worktree strategy.
+   Use `scripts/init_round.py`, `scripts/prepare_execution_context.py`, and
+   `scripts/validate_round_artifacts.py` as described in
+   `references/execution-context.md`.
 
 2. Prepare a round. Main harness only.
-   Create round artifacts and isolated worktrees using the storage/resource
-   rules in `references/artifacts.md`.
+   Create round artifacts using `references/artifacts.md` and isolated
+   worktrees/resource links using `references/execution-context.md`. Use
+   `scripts/link_round_resources.py` after worktree creation.
 
 3. Extract invariants. Main harness only.
    Write `invariants.yaml` from oracle material when available, otherwise from
@@ -100,7 +110,7 @@ Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
 4. Run `.codex/agents/skill-deployer.toml` as a fresh user.
    Give only allowed task, repository, skill, assigned worktree, resource
-   context, and the preflight execution manifest. Require it to use visible
+   context, and `deployer-execution-context.yaml`. Require it to use visible
    skill validation or report `missing_test_guidance`.
 
 5. Collect evidence. Main harness only.
@@ -135,20 +145,24 @@ Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
 12. Replay. Run a new `.codex/agents/skill-deployer.toml` as the replay fresh
     user in the replay worktree with the updated skill and normal task context.
-    Keep replay evidence separate from run evidence.
+    Keep replay evidence separate from run evidence. Re-run
+    `scripts/validate_round_artifacts.py` before replay handoff.
 
 13. Stop or iterate. Main harness only.
-   Apply the stop criteria in `references/gates-and-probes.md`.
+   Apply the state machine in `references/loop-contract.md` and the stop
+   criteria in `references/gates-and-probes.md`. Validate artifacts before any
+   final report and continue automatically from non-terminal states while
+   budget remains.
 
 ## Output
 
 Return a concise summary with:
 
-- status: `success`, `needs_next_round`, `blocked`, or `stopped_budget`;
+- status: `success`, `blocked`, or `stopped_budget`;
+- final `round_state`;
 - target skill and task;
 - round artifact directory and run/replay worktree paths;
-- execution context manifest, including Python env, artifact root, resource
-  links, worktree strategy, and any storage deviation;
+- execution context manifest and deployer handoff file;
 - skill files changed and why the change is general;
 - acceptance commands and results;
 - invariant, adequacy, mutation, oracle review, reviewer, probe, and replay

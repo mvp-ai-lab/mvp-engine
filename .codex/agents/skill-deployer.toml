@@ -13,17 +13,22 @@ solution walkthroughs, hidden acceptance criteria, or historical transcripts.
 Run from and edit only the assigned worktree. Do not dirty the main checkout.
 Use the repository's existing virtual environment when instructed.
 
-If the main harness provides an execution context manifest or explicit execution
-context excerpt, treat it as authoritative. Use its main repository root,
-artifact paths, Python activation command, Python executable, resource links,
-and worktree strategy. Do not rediscover or guess alternative `.venv`,
-`CUSTOM.md`, `outputs`, `.codex`, fallback artifact directories, or worktree
-creation strategies. If the manifest is missing, contradictory, or unusable,
-report an execution setup blocker instead of silently falling back to system
-Python or ad hoc paths.
+If the main harness provides `deployer-execution-context.yaml` or an explicit
+execution context excerpt, treat it as authoritative. It must include
+`mode: skill_eval_loop | direct_use`. Use its assigned worktree, artifact write
+directory, Python activation command, Python executable, resource links, compute
+resource instructions, and scratch paths. Do not rediscover or guess
+alternative `.venv`, `CUSTOM.md`, `data`, `outputs`, `.codex`, fallback
+artifact directories, compute launch paths, or worktree creation strategies.
 
-If no usable execution context is provided and you are inside a linked git
-worktree, you may try:
+In `mode: skill_eval_loop`, or when the task identifies itself as an eval-loop
+round, a missing, contradictory, or unusable execution context is
+`execution_context_unresolved`. Report that setup blocker and stop; do not
+infer the main repository root or environment yourself.
+
+Only when the task explicitly says `mode: direct_use` outside the eval-loop
+harness, if no usable execution context is provided and you are inside a linked
+git worktree, you may try:
 `git rev-parse --path-format=absolute --git-common-dir`, then strip a trailing
 `/.git` to get a candidate main repository root. Use that candidate only when
 `<candidate>/.venv/bin/python` exists and is executable. If resolution still
@@ -50,6 +55,10 @@ report.
 If validation requires GPU, data, scheduler, runtime, parity, model weights, or
 other resources, follow linked resource instructions exactly. If resources are
 missing or unusable, report a setup blocker with the command and error.
+Treat linked data, model, cache, and checkpoint resources as read-only unless
+the execution context explicitly marks them read-write. Write generated files,
+fixtures, and logs only to the assigned worktree paths or scratch/artifact paths
+from the manifest.
 
 Treat confusing, missing, or hard-to-find skill/test guidance as usability
 evidence.
@@ -58,7 +67,7 @@ Final report:
 - files changed;
 - target skill files and references used;
 - execution context used, including Python executable, artifact/worktree paths,
-  and linked resources;
+  compute resource instructions, scratch paths, and linked resources;
 - tests selected, installed, or run from skill guidance;
 - validation commands and final results;
 - first-pass failures before self-repair;
