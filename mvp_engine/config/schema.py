@@ -49,18 +49,18 @@ class BaseMeshConfig(BaseModel):
 
 
 class BaseMpPolicyConfig(BaseModel):
-    model_config = ConfigDict(frozen=False)
+    model_config = ConfigDict(frozen=False, extra="forbid")
 
     param_dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
     reduce_dtype: Literal["float32", "float16", "bfloat16"] = "float32"
     output_dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
-    buffer_dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
+    cast_forward_inputs: bool = True
 
 
 class BaseFSDP2Config(BaseModel):
     model_config = ConfigDict(frozen=False, extra="allow")
 
-    reshard_after_forward: bool = True
+    reshard_after_forward: bool | int | None = True
     offload_policy: bool = False
     mp_policy: BaseMpPolicyConfig = Field(default_factory=BaseMpPolicyConfig)
     high_precision_modules: list[str] = []

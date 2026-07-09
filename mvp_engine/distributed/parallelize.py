@@ -127,7 +127,7 @@ def parallelize_model(
                 {
                     "param_dtype": "bfloat16",
                     "reduce_dtype": "float32",
-                    "buffer_dtype": "bfloat16",
+                    "output_dtype": "bfloat16",
                 },
             )
 
