@@ -1,6 +1,6 @@
 {
   "worktree": {
-    "setup": "MAIN=/mnt/nvme0/home/c84391361/projects/mvp-engine/main bash -lc 'for n in data CUSTOM.md; do [ -e \"./$n\" ] && [ ! -L \"./$n\" ] && echo \"skip existing non-symlink: ./$n\" || { rm -f \"./$n\" && ln -s \"$MAIN/$n\" \"./$n\"; }; done; [ -e \"./outputs\" ] && [ ! -L \"./outputs\" ] && echo \"skip existing non-symlink: ./outputs\" || { rm -f \"./outputs\" && ln -s \"$MAIN/outputs\" \"./outputs\"; }'"
+    "setup": "MAIN=/mnt/nvme0/home/c84391361/projects/mvp-engine/main bash -lc 'for n in data CUSTOM.md; do [ -e \"./$n\" ] && [ ! -L \"./$n\" ] && echo \"skip existing non-symlink: ./$n\" || { rm -f \"./$n\" && ln -s \"$MAIN/$n\" \"./$n\"; }; done;"
   },
   "metadataGeneration": {
     "branchName": {
