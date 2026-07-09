@@ -33,9 +33,9 @@ Use the main repository root's existing `.venv` for Python execution. Do this
 even when the command runs from a round worktree; do not create, sync, or
 activate a separate worktree `.venv`.
 
-Do not fall back to system Python unless the user explicitly allows it. If
-`<main-repo-root>/.venv/bin/python` is missing or not executable, classify the
-round as a resource/setup blocker before handing work to a deployer.
+Do not fall back to system Python unless the user explicitly allows it. If the
+main repository `.venv` cannot be resolved, stop and ask the user which
+environment to use before handing work to a deployer.
 
 ## Execution Context Preflight
 
@@ -58,6 +58,24 @@ Preflight must verify:
 - linked resources such as `data/`, caches, checkpoints, pretrained model
   directories, and external datasets;
 - whether `git worktree add` works with the current `.git` permissions.
+
+Resolve `main_repo_root` and `.venv` in this order:
+
+1. Use the checkout where the harness started:
+   `git -C <harness-checkout> rev-parse --show-toplevel`.
+2. If the harness itself is running inside a linked worktree and the main
+   checkout is unclear, try:
+
+   ```bash
+   common_git_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+   candidate="${common_git_dir%/.git}"
+   ```
+
+3. Accept the candidate only if `<candidate>/.venv/bin/python` exists and is
+   executable.
+
+If no candidate has an executable `.venv/bin/python`, do not guess and do not
+use system Python. Stop and ask the user which environment path to use.
 
 Default artifact root is `outputs/skill-eval-loop/<skill-id>/`. If it is a
 symlink or path that is not writable, the harness may choose a writable fallback

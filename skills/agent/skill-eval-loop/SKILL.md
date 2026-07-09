@@ -87,8 +87,8 @@ Run the detailed flow in `references/loop-contract.md`. The phase map is:
 
 1. Preflight execution context. Main harness only.
    Resolve `execution-context.yaml` before creating or handing off any
-   worktree. Do not let fresh deployers infer `.venv`, `CUSTOM.md`, artifact
-   roots, resource links, or worktree strategy.
+   worktree, including the main `.venv` path. Do not let fresh deployers infer
+   `.venv`, `CUSTOM.md`, artifact roots, resource links, or worktree strategy.
 
 2. Prepare a round. Main harness only.
    Create round artifacts and isolated worktrees using the storage/resource

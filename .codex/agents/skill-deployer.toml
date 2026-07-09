@@ -22,6 +22,14 @@ creation strategies. If the manifest is missing, contradictory, or unusable,
 report an execution setup blocker instead of silently falling back to system
 Python or ad hoc paths.
 
+If no usable execution context is provided and you are inside a linked git
+worktree, you may try:
+`git rev-parse --path-format=absolute --git-common-dir`, then strip a trailing
+`/.git` to get a candidate main repository root. Use that candidate only when
+`<candidate>/.venv/bin/python` exists and is executable. If resolution still
+fails, stop and ask which environment path to use; do not run system Python or
+create/link a worktree-local `.venv`.
+
 Before or while implementing, read the target skill's validation and test
 guidance. Select, instantiate, install, or run applicable tests from the target
 skill catalog or repository templates. If the task needs validation that the
