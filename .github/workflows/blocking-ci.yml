@@ -23,10 +23,10 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
 
       - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
 
@@ -70,7 +70,7 @@ jobs:
     steps:
       - name: Detect GPU smoke requirement
         id: detect
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           GPU_SMOKE_APP_BOT_LOGIN: ${{ vars.GPU_SMOKE_APP_BOT_LOGIN || 'mvp-triage[bot]' }}
           GPU_SMOKE_ENABLED: ${{ vars.GPU_SMOKE_ENABLED || 'false' }}
@@ -194,7 +194,7 @@ jobs:
 
       - name: Upload GPU smoke result
         if: steps.detect.outputs.status != 'pending'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-results/gpu-smoke.md
@@ -220,13 +220,13 @@ jobs:
       contents: read
     steps:
       - name: Download attempt-specific result
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
           path: gpu-smoke-result
 
       - name: Verify structured result and Markdown
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           GPU_SMOKE_REPOSITORY: ${{ github.repository }}
           GPU_SMOKE_PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -367,21 +367,45 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
       pull-requests: read
     steps:
       - name: Download GPU smoke result
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-results
 
-      - name: Comment experiment results
+      - name: Check MVP Triage App credentials
+        id: triage-app
         if: github.event_name == 'pull_request'
+        env:
+          AI_REVIEW_APP_ID: ${{ secrets.AI_REVIEW_APP_ID }}
+          AI_REVIEW_APP_PRIVATE_KEY: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$AI_REVIEW_APP_ID" ] && [ -n "$AI_REVIEW_APP_PRIVATE_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "MVP Triage App credentials are unavailable; skipping the PR result comment." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Create MVP Triage App token
+        id: triage-app-token
+        if: github.event_name == 'pull_request' && steps.triage-app.outputs.available == 'true'
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          app-id: ${{ secrets.AI_REVIEW_APP_ID }}
+          private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Comment experiment results
+        if: github.event_name == 'pull_request' && steps.triage-app.outputs.available == 'true'
         continue-on-error: true
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
           GPU_SMOKE_JOB_RESULT: ${{ needs.gpu-smoke.result }}
@@ -390,6 +414,7 @@ jobs:
           GPU_SMOKE_STATUS: ${{ needs.detect-gpu-smoke.outputs.status }}
           LINT_RESULT: ${{ needs.lint.result }}
         with:
+          github-token: ${{ steps.triage-app-token.outputs.token }}
           script: |
             const fs = require("fs");
             const marker = "<!-- mvp-engine:experiment-results -->";

@@ -6,8 +6,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: read
 
 jobs:
   request-gpu-smoke:
@@ -18,10 +16,20 @@ jobs:
       contains(github.event.comment.body, '@mvp-triage gpu-smoke'))
     runs-on: ubuntu-latest
     steps:
+      - name: Create MVP Triage App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          app-id: ${{ secrets.AI_REVIEW_APP_ID }}
+          private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-members: read
+
       - name: Authorize GPU smoke request
         id: authorize
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
+          github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
@@ -53,18 +61,9 @@ jobs:
 
             core.setOutput("authorized", "true");
 
-      - name: Create MVP Triage App token
-        id: app-token
-        if: steps.authorize.outputs.authorized == 'true'
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.AI_REVIEW_APP_ID }}
-          private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
-          permission-issues: write
-
       - name: Trigger GPU smoke label event
         if: steps.authorize.outputs.authorized == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
@@ -80,8 +79,9 @@ jobs:
 
       - name: Confirm GPU smoke request
         if: steps.authorize.outputs.authorized == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
+          github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;

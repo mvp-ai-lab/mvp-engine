@@ -25,6 +25,7 @@ permissions:
 jobs:
   ai-auto-approve:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check AI review app credentials
         id: ai-review-app
@@ -46,20 +47,21 @@ jobs:
       - name: Create GitHub App token
         id: app-token
         if: steps.ai-review-app.outputs.available == 'true'
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ secrets.AI_REVIEW_APP_ID }}
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
 
       - name: Review PR and auto-approve low-risk changes
         if: steps.ai-review-app.outputs.available == 'true'
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           CODEX_LB_API_KEY: ${{ secrets.CODEX_LB_API_KEY }}
           CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai/backend-api/codex' }}
           CODEX_LB_MODEL: ${{ vars.CODEX_LB_MODEL || 'gpt-5.5' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
           AI_REVIEW_MAX_DIFF_LINES: ${{ vars.AI_REVIEW_MAX_DIFF_LINES || '150' }}
+          AI_REVIEW_TIMEOUT_SECONDS: ${{ vars.AI_REVIEW_TIMEOUT_SECONDS || '180' }}
           SOURCE_GATE_NAME: ${{ inputs.gate_name }}
           SOURCE_GATE_CONCLUSION: ${{ inputs.gate_conclusion }}
           SOURCE_HEAD_SHA: ${{ inputs.head_sha }}
@@ -82,8 +84,18 @@ jobs:
             const githubChangePolicyWarning = "This PR modifies .github/workflows/**. Workflow changes may only be "
               + "submitted by active MVP AI Lab members. Remove these changes or open an issue for an internal member "
               + "to implement them.";
-            const maxChangedFiles = Number.parseInt(process.env.AI_REVIEW_MAX_CHANGED_FILES || "10", 10);
-            const maxDiffLines = Number.parseInt(process.env.AI_REVIEW_MAX_DIFF_LINES || "150", 10);
+            const maxChangedFiles = Math.max(
+              1,
+              Number.parseInt(process.env.AI_REVIEW_MAX_CHANGED_FILES || "10", 10) || 10,
+            );
+            const maxDiffLines = Math.max(
+              1,
+              Number.parseInt(process.env.AI_REVIEW_MAX_DIFF_LINES || "150", 10) || 150,
+            );
+            const aiTimeoutSeconds = Math.min(
+              540,
+              Math.max(30, Number.parseInt(process.env.AI_REVIEW_TIMEOUT_SECONDS || "180", 10) || 180),
+            );
             const codexApiKey = process.env.CODEX_LB_API_KEY || "";
 
             function normalizePath(filename) {
@@ -471,16 +483,25 @@ jobs:
                 };
               }
 
-              const diffForReview = files.map((file) => {
-                const patch = file.patch || "[binary or patch unavailable]";
-                return [
-                  `### ${file.filename}`,
-                  `status=${file.status}, additions=${file.additions}, deletions=${file.deletions}`,
-                  "```diff",
-                  patch,
-                  "```",
-                ].join("\n");
-              }).join("\n\n");
+              let includedPatchLines = 0;
+              const diffEntries = files.map((file) => {
+                const patchUnavailable = typeof file.patch !== "string" || file.patch.length === 0;
+                const patch = patchUnavailable ? "[binary or patch unavailable]" : file.patch;
+                const patchLines = patch.split("\n");
+                if (!patchUnavailable) includedPatchLines += patchLines.length;
+                return {
+                  patchUnavailable,
+                  text: [
+                    `### ${file.filename}`,
+                    `status=${file.status}, additions=${file.additions}, deletions=${file.deletions}`,
+                    "```diff",
+                    ...patchLines,
+                    "```",
+                  ].join("\n"),
+                };
+              });
+              const diffContentUnavailable = diffEntries.some((entry) => entry.patchUnavailable);
+              const diffForReview = diffEntries.map((entry) => entry.text).join("\n\n");
               const reviewPayload = [
                 `Repository: ${owner}/${repo}`,
                 `PR: #${pr.number} ${pr.title}`,
@@ -490,6 +511,8 @@ jobs:
                 `Changed files: ${pr.changed_files}`,
                 `Additions: ${pr.additions}`,
                 `Deletions: ${pr.deletions}`,
+                `Diff content unavailable: ${diffContentUnavailable ? "yes" : "no"}`,
+                `Diff coverage: ${files.length}/${files.length} files, ${includedPatchLines} available patch lines`,
                 "",
                 "Workflow gate findings:",
                 ...(gateFailures.length > 0 ? gateFailures.map((item) => `- ${item}`) : ["- none"]),
@@ -518,6 +541,8 @@ jobs:
                 "review_sequence must be ordered Markdown review advice without list markers.",
                 "Each review_sequence entry should mention the exact changed file path when possible,",
                 "put file paths and code symbols in inline code spans, and explain what to inspect.",
+                "The user payload states whether any diff content was unavailable. When content is unavailable,",
+                "explicitly say so, treat unseen content as a blocker, and never return approve=true.",
                 "Recipe-local changes under recipes/*/model/**, recipes/*/engine/**, and recipes/*/configs/schema.py",
                 "are eligible for low-risk approval when the diff is small and does not affect shared APIs,",
                 "migrations, security, permissions, CI/CD, dependencies, deployment, or stable core behavior.",
@@ -525,41 +550,81 @@ jobs:
                 "Set touches_schema_or_migration only for migrations or shared schema contracts.",
               ].join("\n");
 
-              const aiResponse = await fetch(`${process.env.CODEX_LB_BASE_URL.replace(/\/$/, "")}/responses`, {
-                method: "POST",
-                headers: {
-                  "Authorization": `Bearer ${codexApiKey}`,
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  model: process.env.CODEX_LB_MODEL,
-                  service_tier: "fast",
-                  input: [
-                    {
-                      role: "system",
-                      content: systemPrompt,
+              const requestStartedAt = Date.now();
+              core.info(
+                `Starting Codex LB review: model=${process.env.CODEX_LB_MODEL}, `
+                  + `files=${files.length}/${files.length}, patch_lines=${includedPatchLines}, `
+                  + `diff_unavailable=${diffContentUnavailable}, timeout_seconds=${aiTimeoutSeconds}.`,
+              );
+              let aiResponse;
+              let responseBody;
+              try {
+                aiResponse = await fetch(
+                  `${process.env.CODEX_LB_BASE_URL.replace(/\/$/, "")}/responses`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "Authorization": `Bearer ${codexApiKey}`,
+                      "Content-Type": "application/json",
                     },
-                    {
-                      role: "user",
-                      content: reviewPayload,
-                    },
-                  ],
-                }),
-              });
+                    signal: AbortSignal.timeout(aiTimeoutSeconds * 1000),
+                    body: JSON.stringify({
+                      model: process.env.CODEX_LB_MODEL,
+                      service_tier: "fast",
+                      input: [
+                        {
+                          role: "system",
+                          content: systemPrompt,
+                        },
+                        {
+                          role: "user",
+                          content: reviewPayload,
+                        },
+                      ],
+                    }),
+                  },
+                );
+                responseBody = await aiResponse.text();
+              } catch (error) {
+                const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+                const reason = timedOut
+                  ? `timed out after ${aiTimeoutSeconds} seconds`
+                  : `failed before receiving a complete response (${error?.name || "Error"})`;
+                core.warning(`Codex LB review ${reason}.`);
+                return {
+                  ...fallback,
+                  blockers: [`Codex LB review ${reason}.`],
+                  summary: "AI review was unavailable; this PR was not auto-approved.",
+                };
+              }
+              core.info(
+                `Codex LB review completed with HTTP ${aiResponse.status} in `
+                  + `${Date.now() - requestStartedAt} ms.`,
+              );
               if (!aiResponse.ok) {
                 return {
                   ...fallback,
                   blockers: [`Codex LB request failed with HTTP ${aiResponse.status}.`],
-                  summary: await aiResponse.text(),
+                  summary: "AI review was unavailable; this PR was not auto-approved.",
                 };
               }
 
               try {
-                const responseBody = await aiResponse.text();
-                return {
+                const decision = {
                   ...fallback,
                   ...parseAiDecisionBody(responseBody),
                 };
+                if (diffContentUnavailable) {
+                  return {
+                    ...decision,
+                    approve: false,
+                    blockers: [
+                      ...asList(decision.blockers, []),
+                      "AI review input omitted content for one or more binary or unavailable patches.",
+                    ],
+                  };
+                }
+                return decision;
               } catch (error) {
                 return {
                   ...fallback,
