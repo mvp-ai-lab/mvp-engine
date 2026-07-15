@@ -2,7 +2,7 @@
 
 These tests validate recipe files, config schemas, and engine registration
 without executing training. Recipe-local skill assertions can extend each layer
-by defining matching functions in ``tests/skills/<skill-id>/asserts.py``.
+under ``tests/skills/<skill-id>/structure/<section>.py``.
 """
 
 import os
@@ -10,15 +10,15 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
-from mvp_engine.testing.utils import load_recipe_skill_asserts
+from mvp_engine.testing.structure import run_structure_assertion
+from mvp_engine.testing.utils import load_recipe_skill_structure_asserts
 
 
 def test_file_structure():
     """Validate the baseline OpenBee file layout.
 
-    Skill assertion modules may add their own file checks by defining
-    ``test_file_structure(recipe_root)``. The baseline list stays focused on
-    core recipe-owned files so skill-specific files remain owned by skills.
+    Skill assertion modules may add their own file checks under
+    ``tests/skills/<skill-id>/structure/file.py``.
     """
     EXPECTED_FILES = [
         "README.md",
@@ -44,9 +44,9 @@ def test_file_structure():
     for relative_path in EXPECTED_FILES:
         assert (recipe_root / relative_path).exists(), f"{relative_path} does not exist in the recipe root."
 
-    for asserts_module in load_recipe_skill_asserts(recipe_root):
+    for asserts_module in load_recipe_skill_structure_asserts(recipe_root, "file"):
         if hasattr(asserts_module, "test_file_structure"):
-            asserts_module.test_file_structure(recipe_root)
+            run_structure_assertion(asserts_module.test_file_structure, "file", recipe_root)
 
 
 def test_config_structure():
@@ -54,7 +54,7 @@ def test_config_structure():
 
     Each config is parsed through ``OpenBeeConfig`` and its engine name is
     resolved through ``ENGINE_REGISTRY``. Skill assertion modules may add
-    config-level checks by defining ``test_config_structure(config)``.
+    config-level checks under ``tests/skills/<skill-id>/structure/config.py``.
     """
     from mvp_engine.engine import ENGINE_REGISTRY
     from mvp_engine.launch import _import_recipe_modules
@@ -64,7 +64,7 @@ def test_config_structure():
 
     recipe_root = Path(__file__).resolve().parent.parent
     configs = os.listdir(recipe_root / "configs")
-    skill_asserts = load_recipe_skill_asserts(recipe_root)
+    skill_asserts = load_recipe_skill_structure_asserts(recipe_root, "config")
 
     try:
         for config_file in configs:
@@ -80,7 +80,7 @@ def test_config_structure():
                     ) from exc
                 for asserts_module in skill_asserts:
                     if hasattr(asserts_module, "test_config_structure"):
-                        asserts_module.test_config_structure(config)
+                        run_structure_assertion(asserts_module.test_config_structure, "config", config)
 
     except Exception as e:
         raise AssertionError(f"Config structure test failed for {config_file}: {e}")
@@ -91,8 +91,8 @@ def test_engine_structure():
 
     The test verifies that each config's engine resolves to a concrete
     ``Engine`` subclass with all abstract methods implemented. Skill assertion
-    modules may add engine-level checks by defining
-    ``test_engine_structure(engine_class)``.
+    modules may add engine-level checks under
+    ``tests/skills/<skill-id>/structure/engine.py``.
     """
     from mvp_engine.engine import ENGINE_REGISTRY, Engine
     from mvp_engine.launch import _import_recipe_modules
@@ -102,7 +102,7 @@ def test_engine_structure():
 
     recipe_root = Path(__file__).resolve().parent.parent
     configs = os.listdir(recipe_root / "configs")
-    skill_asserts = load_recipe_skill_asserts(recipe_root)
+    skill_asserts = load_recipe_skill_structure_asserts(recipe_root, "engine")
 
     try:
         for config_file in configs:
@@ -118,7 +118,7 @@ def test_engine_structure():
                 )
                 for asserts_module in skill_asserts:
                     if hasattr(asserts_module, "test_engine_structure"):
-                        asserts_module.test_engine_structure(engine_class)
+                        run_structure_assertion(asserts_module.test_engine_structure, "engine", engine_class)
 
     except Exception as e:
         raise AssertionError(f"Config structure test failed for {config_file}: {e}")

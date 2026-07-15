@@ -1,7 +1,7 @@
 """Smoke tests for the Qwen3-VL recipe.
 
-The smoke test is gated because the default recipe loads Qwen3-VL 8B and is
-intended for an explicit accelerator-backed validation run.
+The default recipe loads Qwen3-VL 8B, so this test requires accelerator-backed
+validation resources.
 """
 
 import traceback
@@ -9,13 +9,11 @@ from multiprocessing import get_context
 from pathlib import Path
 from queue import Empty
 
-import pytest
-
 from mvp_engine.testing.utils import (
     distributed_env,
     find_free_port,
     inject_engine_assert_hooks,
-    load_recipe_skill_asserts,
+    load_recipe_skill_smoke_asserts,
     load_smoke_test_config,
 )
 
@@ -53,7 +51,7 @@ def smoke_process(
             )
 
             engine = ENGINE_REGISTRY.get(config.engine)(config)
-            inject_engine_assert_hooks(engine, load_recipe_skill_asserts(recipe_root))
+            inject_engine_assert_hooks(engine, load_recipe_skill_smoke_asserts(recipe_root))
             engine.train()
 
         result_queue.put((rank, True, ""))
@@ -63,15 +61,11 @@ def smoke_process(
 
 
 def test_smoke(
-    run_smoke: bool,
     world_size: int,
     config_overrides: tuple[str, ...],
     tmp_path: Path,
 ):
-    """Run Qwen3-VL smoke validation only when explicitly requested."""
-    if not run_smoke:
-        pytest.skip("Qwen3-VL 8B smoke test requires --run-smoke and accelerator resources.")
-
+    """Run Qwen3-VL smoke validation across spawned workers."""
     master_port = find_free_port()
     output_dir = tmp_path / "smoke_outputs"
 

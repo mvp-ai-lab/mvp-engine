@@ -1,0 +1,284 @@
+"""Real CP-on smoke runner with fail-closed canonical assertion receipts."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import inspect
+import json
+import os
+import sys
+import traceback
+from multiprocessing import get_context
+from pathlib import Path
+from queue import Empty
+
+from mvp_engine.testing.utils import (
+    ENGINE_HOOK_PHASES,
+    distributed_env,
+    find_free_port,
+    inject_engine_assert_hooks,
+    load_recipe_skill_smoke_asserts,
+    load_smoke_test_config,
+)
+
+
+PROCESS_TIMEOUT_SECONDS = 12000
+REQUIRED_CP_SMOKE_ASSERTION_IDS = frozenset(
+    {
+        "cp.smoke.data_distribution.replicated_samples",
+        "cp.smoke.gradient_sync.install",
+        "cp.smoke.gradient_sync.executed",
+        "cp.smoke.runtime_evidence.install",
+        "cp.smoke.runtime_evidence.step",
+        "cp.smoke.runtime_evidence.write",
+    }
+)
+
+
+def _recipe_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _load_recipe_config(recipe_root: Path):
+    config_path = recipe_root / "tests/skills/context-parallel/recipe_config.py"
+    spec = importlib.util.spec_from_file_location("context_parallel_recipe_config", config_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(config_path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
+    return module
+
+
+def _load_required_cp_smoke_asserts(recipe_root: Path):
+    modules = load_recipe_skill_smoke_asserts(recipe_root)
+    assertion_ids = {
+        metadata.id
+        for module in modules
+        for value in vars(module).values()
+        if (metadata := getattr(value, "__smoke_metadata__", None)) is not None
+    }
+    missing = sorted(REQUIRED_CP_SMOKE_ASSERTION_IDS - assertion_ids)
+    assert not missing, f"Required canonical CP smoke assertions are not installed: {missing}."
+    return modules
+
+
+def _instrument_smoke_assertion_receipt(assertion_modules) -> dict[str, object]:
+    assertions = []
+    installed: dict[str, str] = {}
+    callback_names = {
+        f"assert_{engine_phase}_{edge}"
+        for engine_phase in ENGINE_HOOK_PHASES
+        for edge in ("start", "end")
+    }
+    for module in assertion_modules:
+        for name, assertion in vars(module).items():
+            metadata = getattr(assertion, "__smoke_metadata__", None)
+            if name in callback_names:
+                assert callable(assertion) and metadata is not None, (
+                    f"Injectable smoke callback {module.__name__}.{name} must have canonical smoke metadata."
+                )
+            if metadata is None:
+                continue
+            assert isinstance(metadata.id, str) and metadata.id, "Canonical smoke assertion id must be non-empty."
+            assertion_id = metadata.id
+            phase = _assertion_phase(name, metadata.phase)
+            assert assertion_id not in installed, f"Canonical smoke assertion ids must be unique: {assertion_id!r}."
+            installed[assertion_id] = phase
+            assertions.append((module, name, assertion, assertion_id, phase))
+
+    assert installed, "No canonical smoke assertions were installed."
+    tracker: dict[str, object] = {"installed": tuple(sorted(installed.items())), "records": []}
+    for module, name, assertion, assertion_id, phase in assertions:
+        setattr(module, name, _receipt_wrapper(assertion, assertion_id=assertion_id, phase=phase, tracker=tracker))
+    return tracker
+
+
+def _assertion_phase(function_name: str, metadata_phase: str | None) -> str:
+    assert function_name.startswith("assert_"), (
+        f"Decorated smoke assertion must use an injectable assert_<phase> name: {function_name}."
+    )
+    phase = function_name.removeprefix("assert_")
+    valid_phases = {f"{engine_phase}_{edge}" for engine_phase in ENGINE_HOOK_PHASES for edge in ("start", "end")}
+    assert phase in valid_phases, f"Smoke assertion has an invalid engine phase: {function_name}."
+    assert metadata_phase == phase, (
+        f"Smoke assertion metadata phase {metadata_phase!r} does not match installed phase {phase!r}."
+    )
+    return phase
+
+
+def _receipt_wrapper(assertion, *, assertion_id: str, phase: str, tracker: dict[str, object]):
+    def wrapped(**payload):
+        result = _call_assertion(assertion, payload)
+        tracker["records"].append({"id": assertion_id, "phase": phase, "outcome": "passed"})
+        return result
+
+    wrapped.__name__ = getattr(assertion, "__name__", "wrapped_smoke_assertion")
+    wrapped.__doc__ = getattr(assertion, "__doc__", None)
+    wrapped.__module__ = getattr(assertion, "__module__", wrapped.__module__)
+    wrapped.__smoke_metadata__ = assertion.__smoke_metadata__
+    return wrapped
+
+
+def _call_assertion(assertion, payload: dict[str, object]):
+    signature = inspect.signature(assertion)
+    if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
+        return assertion(**payload)
+    return assertion(**{name: payload[name] for name in signature.parameters if name in payload})
+
+
+def _write_smoke_assertion_receipt(tracker: dict[str, object], *, rank: int, world_size: int) -> None:
+    installed = tuple(tracker.get("installed", ()))
+    records = list(tracker.get("records", ()))
+    assert installed, "Canonical smoke assertion receipt instrumentation did not execute."
+    installed_ids = {assertion_id for assertion_id, _ in installed}
+    assert all(record.get("id") in installed_ids for record in records), "Receipt contains an unknown assertion id."
+
+    assertion_payload = []
+    for assertion_id, phase in installed:
+        executions = [record for record in records if record.get("id") == assertion_id]
+        assert executions, f"Installed smoke assertion did not execute: {assertion_id}."
+        assert all(record.get("phase") == phase for record in executions), (
+            f"Smoke assertion executed in an unexpected phase: {assertion_id}."
+        )
+        assert all(record.get("outcome") == "passed" for record in executions), (
+            f"Smoke assertion did not finish successfully: {assertion_id}."
+        )
+        assertion_payload.append(
+            {
+                "id": assertion_id,
+                "phase": phase,
+                "outcome": "passed",
+                "pass_count": len(executions),
+            }
+        )
+
+    raw_output_dir = os.environ.get("MVP_CP_RUNTIME_EVIDENCE_DIR")
+    assert raw_output_dir, "Set MVP_CP_RUNTIME_EVIDENCE_DIR to a unique shared evidence directory."
+    output_dir = Path(raw_output_dir).expanduser()
+    assert output_dir.is_absolute(), "MVP_CP_RUNTIME_EVIDENCE_DIR must be an injected absolute path."
+    resolved_output_dir = output_dir.resolve()
+    recipe_root = _recipe_root().resolve()
+    assert resolved_output_dir != recipe_root and recipe_root not in resolved_output_dir.parents, (
+        "MVP_CP_RUNTIME_EVIDENCE_DIR must be outside the recipe tree."
+    )
+
+    runtime_path = resolved_output_dir / f"rank_{rank}.json"
+    assert runtime_path.is_file(), f"Canonical runtime evidence is missing for rank {rank}: {runtime_path}."
+    runtime_bytes = runtime_path.read_bytes()
+    runtime_payload = json.loads(runtime_bytes)
+    assert runtime_payload.get("status") == "completed", f"Runtime evidence for rank {rank} is not completed."
+    assert int(runtime_payload.get("rank", -1)) == rank, f"Runtime evidence rank does not match receipt rank {rank}."
+    assert int(runtime_payload.get("world_size", -1)) == world_size, (
+        f"Runtime evidence world size does not match receipt world size {world_size}."
+    )
+
+    payload = {
+        "schema": "mvp.cp.smoke.assertion_receipt.v1",
+        "status": "completed",
+        "rank": rank,
+        "world_size": world_size,
+        "runtime_evidence": {
+            "file": runtime_path.name,
+            "sha256": hashlib.sha256(runtime_bytes).hexdigest(),
+        },
+        "assertions": assertion_payload,
+    }
+    receipt_path = resolved_output_dir / f"assertion_receipt_rank_{rank}.json"
+    with receipt_path.open("x", encoding="utf-8") as stream:
+        json.dump(payload, stream, indent=2, sort_keys=True, allow_nan=False)
+        stream.write("\n")
+
+
+def _smoke_process(
+    rank: int,
+    world_size: int,
+    master_port: int,
+    config_name: str,
+    output_dir: Path,
+    config_overrides: tuple[str, ...],
+    result_queue,
+) -> None:
+    try:
+        with distributed_env(
+            rank=rank,
+            world_size=world_size,
+            local_rank=rank,
+            master_port=master_port,
+            master_addr="127.0.0.1",
+        ):
+            from mvp_engine.engine import ENGINE_REGISTRY
+            from mvp_engine.launch import _import_recipe_modules
+
+            recipe_root = _recipe_root()
+            _import_recipe_modules(recipe_root)
+            config = load_smoke_test_config(
+                recipe_root,
+                config_name,
+                output_dir=output_dir,
+                config_overrides=config_overrides,
+            )
+            engine = ENGINE_REGISTRY.get(config.engine)(config)
+            assertion_modules = _load_required_cp_smoke_asserts(recipe_root)
+            receipt_tracker = _instrument_smoke_assertion_receipt(assertion_modules)
+            inject_engine_assert_hooks(engine, assertion_modules)
+            engine.train()
+            _write_smoke_assertion_receipt(receipt_tracker, rank=rank, world_size=world_size)
+
+        result_queue.put((rank, True, ""))
+    except BaseException:
+        result_queue.put((rank, False, traceback.format_exc()))
+        raise
+
+
+def test_smoke(tmp_path: Path) -> None:
+    """Run the real CP-on train path and every selected canonical smoke hook."""
+    recipe_config = _load_recipe_config(_recipe_root())
+    config_name = str(recipe_config.SMOKE_CONFIG_NAME)
+    world_size = int(recipe_config.SMOKE_WORLD_SIZE)
+    config_overrides = tuple(recipe_config.SMOKE_CONFIG_OVERRIDES)
+    assert world_size > 1, "SMOKE_WORLD_SIZE must exercise active context parallelism."
+    _load_required_cp_smoke_asserts(_recipe_root())
+
+    master_port = find_free_port()
+    output_dir = tmp_path / "smoke_outputs"
+    context = get_context("spawn")
+    result_queue = context.Queue()
+    processes = [
+        context.Process(
+            target=_smoke_process,
+            args=(
+                rank,
+                world_size,
+                master_port,
+                config_name,
+                output_dir,
+                config_overrides,
+                result_queue,
+            ),
+        )
+        for rank in range(world_size)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(PROCESS_TIMEOUT_SECONDS)
+
+    errors = []
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+            errors.append(f"rank process {process.pid} timed out.")
+        elif process.exitcode != 0:
+            errors.append(f"rank process {process.pid} exited with code {process.exitcode}.")
+    while True:
+        try:
+            rank, passed, message = result_queue.get_nowait()
+        except Empty:
+            break
+        if not passed:
+            errors.append(f"rank {rank} failed:\n{message}")
+    assert not errors, "\n".join(errors)

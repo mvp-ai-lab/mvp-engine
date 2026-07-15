@@ -1,0 +1,73 @@
+"""Contract tests for a recipe.
+
+Copy this file to ``recipes/<recipe>/tests/test_contract.py`` when a skill needs
+fast semantic validation beyond structure. Keep recipe-specific skill contract
+modules under ``recipes/<recipe>/tests/skills/<skill-id>/contract/*.py``.
+
+Layer boundary:
+- Allowed: skill-specific AST/source/config/dataflow checks, executable binding
+  evidence, recipe-local test settings, and hook/entrypoint availability.
+- Forbidden: ``engine.train()``, accelerator/resource requirements, numerical
+  parity, memory, throughput, or quality claims. Put those in smoke or
+  impact/parity tests.
+"""
+
+import importlib
+from pathlib import Path
+
+import pytest
+
+from mvp_engine.testing.contract import (
+    ContractContext,
+    contract_assertions_from_module,
+    run_contract_assertion,
+)
+from mvp_engine.testing.utils import load_recipe_skill_contract_modules
+
+RECIPE_IMPORT_PATH = "recipes.<recipe_name>"
+CONFIG_SCHEMA_MODULE = f"{RECIPE_IMPORT_PATH}.configs.schema"
+CONFIG_CLASS_NAME = "<RecipeConfigClass>"
+
+
+def _recipe_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _load_config_class():
+    module = importlib.import_module(CONFIG_SCHEMA_MODULE)
+    return getattr(module, CONFIG_CLASS_NAME)
+
+
+def test_skill_contracts():
+    """Run recipe-local semantic contract modules.
+
+    Each skill contract module can define one or more assertion functions with
+    this signature:
+
+    ``def assert_something(ctx: ContractContext) -> None``.
+
+    The runner wraps every failure with assertion metadata from
+    ``@contract_assertion(...)`` so the coder sees what failed, why it matters,
+    and how to repair it.
+    """
+    recipe_root = _recipe_root()
+    config_class = _load_config_class()
+    ran_assertion = False
+
+    for contract_module in load_recipe_skill_contract_modules(recipe_root):
+        skill_id = Path(contract_module.__file__).resolve().parents[1].name
+        ctx = ContractContext(
+            recipe_root=recipe_root,
+            skill_id=skill_id,
+            asserts_module=contract_module,
+            config_class=config_class,
+        )
+        assertions = contract_assertions_from_module(contract_module)
+        assert assertions, f"{contract_module.__name__} must define at least one assert_* function."
+
+        for assertion in assertions:
+            run_contract_assertion(assertion, ctx)
+            ran_assertion = True
+
+    if not ran_assertion:
+        pytest.skip("No recipe-local skill contract assertions registered.")

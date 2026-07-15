@@ -1,0 +1,143 @@
+{
+  "schema_version": 3,
+  "eval_revision": "eval-1",
+  "target_skill": "skills/<category>/<skill>",
+  "base_revision": "<commit>",
+  "agent_config_digest": "sha256:<predefined-subagent-bundle>",
+  "environment_digest": "sha256:<python-resources-runtime>",
+  "capability": {
+    "statement": "<runtime or training capability>",
+    "tags": ["<tag>"]
+  },
+  "allowed_changes": [
+    "recipes/<dev-experiment>/**",
+    "recipes/<regression-experiment>/**",
+    "recipes/<heldout-experiment>/**",
+    "recipes/<reserve-experiment>/**"
+  ],
+  "forbidden_changes": ["mvp_engine/**", "skills/**"],
+  "invariants": [
+    {
+      "id": "<stable_invariant_id>",
+      "critical": true,
+      "applies_when": ["<tag>"],
+      "proof": ["smoke"]
+    }
+  ],
+  "judge": {
+    "revision": "judge-1",
+    "implementation_digest": "sha256:<hidden-judge-bundle>",
+    "positive_controls": [
+      {
+        "id": "<known-good-control>",
+        "status": "pass",
+        "command_digest": "sha256:<command>",
+        "log_digest": "sha256:<log>"
+      }
+    ],
+    "negative_controls": [
+      {
+        "id": "<targeted-bad-control>",
+        "status": "fail",
+        "command_digest": "sha256:<command>",
+        "log_digest": "sha256:<log>"
+      }
+    ],
+    "tolerances": {"<measurement>": "<frozen-threshold>"}
+  },
+  "cases": [
+    {
+      "id": "<dev_case>",
+      "split": "dev",
+      "role": "main",
+      "case_mode": "implementation",
+      "promoted": false,
+      "recipe": "recipes/<dev-experiment>",
+      "allowed_changes": ["recipes/<dev-experiment>/**"],
+      "tags": ["<tag>"],
+      "covers": ["<stable_invariant_id>"],
+      "prompt_digest": "<sha256>",
+      "judge_revision": "judge-1",
+      "resources": {"mounts": [], "compute": []},
+      "task_constraints": {
+        "<constraint_name>": "<required_value>"
+      },
+      "validation_files": {
+        "canonical": [
+          {
+            "source": "skills/<category>/<skill>/tests/<catalog-test>.py",
+            "destination": "recipes/<dev-experiment>/tests/skills/<skill>/<catalog-test>.py"
+          }
+        ],
+        "recipe_config": "recipes/<dev-experiment>/tests/skills/<skill>/recipe_config.py"
+      },
+      "conformance_validation": [
+        "{python} -m pytest recipes/<dev-experiment>/tests/test_conformance.py -q"
+      ],
+      "visible_validation": ["<command>"]
+    },
+    {
+      "id": "<regression_case>",
+      "split": "regression",
+      "role": "secondary",
+      "case_mode": "plan_probe",
+      "promoted": false,
+      "recipe": "recipes/<regression-experiment>",
+      "allowed_changes": ["recipes/<regression-experiment>/**"],
+      "tags": ["<tag>"],
+      "covers": ["<stable_invariant_id>"],
+      "prompt_digest": "<sha256>",
+      "judge_revision": "judge-1",
+      "resources": {"mounts": [], "compute": []},
+      "visible_validation": ["<command>"]
+    },
+    {
+      "id": "<primary_heldout_case>",
+      "split": "heldout",
+      "role": "secondary",
+      "case_mode": "plan_probe",
+      "promoted": false,
+      "heldout_role": "primary",
+      "consumed": false,
+      "recipe": "recipes/<heldout-experiment>",
+      "allowed_changes": ["recipes/<heldout-experiment>/**"],
+      "tags": ["<tag>"],
+      "covers": ["<stable_invariant_id>"],
+      "prompt_digest": "<sha256>",
+      "judge_revision": "judge-1",
+      "resources": {"mounts": [], "compute": []},
+      "visible_validation": ["<command>"]
+    },
+    {
+      "id": "<reserve_heldout_case>",
+      "split": "heldout",
+      "role": "reserve",
+      "case_mode": "plan_probe",
+      "promoted": false,
+      "heldout_role": "reserve",
+      "reserve_order": 1,
+      "consumed": false,
+      "recipe": "recipes/<reserve-experiment>",
+      "allowed_changes": ["recipes/<reserve-experiment>/**"],
+      "tags": ["<tag>"],
+      "covers": ["<stable_invariant_id>"],
+      "prompt_digest": "<sha256>",
+      "judge_revision": "judge-1",
+      "resources": {"mounts": [], "compute": []},
+      "visible_validation": ["<command>"]
+    }
+  ],
+  "isolation": {
+    "snapshot": "git_archive",
+    "sandbox": "bubblewrap",
+    "agent_network": "shared",
+    "judge_network": "isolated",
+    "enforcement": "best_effort"
+  },
+  "budget": {
+    "max_judge_rounds": 2,
+    "max_candidates": 3,
+    "max_gpu_trials": 3,
+    "infra_retries_per_command": 1
+  }
+}

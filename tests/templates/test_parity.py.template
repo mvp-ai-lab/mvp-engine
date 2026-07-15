@@ -1,0 +1,299 @@
+"""Parity or impact tests for a recipe.
+
+Copy this file to ``recipes/<recipe>/tests/test_parity.py`` when a skill needs
+hard evidence of expected relationships between real run variants. Keep
+recipe-specific skill parity pipelines under
+``recipes/<recipe>/tests/skills/<skill-id>/parity/*.py``.
+
+Layer boundary:
+- Allowed: running the real recipe flow multiple times with different configs,
+  collecting evidence from those runs, and comparing expected relationships.
+- Expected relationships may be equality-like, such as equivalent loss,
+  gradients, logits, token ownership, or checkpoint compatibility.
+- Expected relationships may also be directional, such as lower peak memory,
+  higher throughput, or any other declared impact metric.
+- Forbidden: replacing structure, contract, or smoke tests. A blocked/not-run
+  parity run is unresolved, not a correctness pass.
+
+Evidence collection should be non-invasive by default. Use recipe-local
+runners, smoke hooks, method wrappers, runtime observers, or generic observation
+surfaces. Do not modify production recipe engine/model code only to collect
+parity evidence. Evidence may be any JSON-serializable object: numbers, text,
+tokens, topology dicts, traces, or file manifests. Per-rank evidence is written
+under ``PARITY_OUTPUT_DIR`` so compute workers and the pytest parent can read
+the same files when the worktree is on shared storage.
+"""
+
+import importlib.util
+import json
+import sys
+import traceback
+from multiprocessing import get_context
+from pathlib import Path
+from queue import Empty
+
+import pytest
+
+from mvp_engine.testing.parity import ParityContext, ParityProbe, ParityVariant, run_parity_probe_assertion
+from mvp_engine.testing.utils import (
+    distributed_env,
+    find_free_port,
+    load_recipe_skill_parity_modules,
+    load_smoke_test_config,
+)
+
+PARITY_OUTPUT_DIR = "artifacts/parity"
+PROCESS_TIMEOUT_SECONDS = 12000
+
+
+def _recipe_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _parity_probes(parity_module, ctx: ParityContext) -> tuple[ParityProbe, ...]:
+    probes_factory = getattr(parity_module, "parity_probes", None)
+    assert callable(probes_factory), f"{parity_module.__name__} must define parity_probes(ctx)."
+    probes = tuple(probes_factory(ctx))
+    assert probes, "parity_probes(ctx) must return at least one ParityProbe."
+    assert all(isinstance(probe, ParityProbe) for probe in probes), (
+        "parity_probes(ctx) must return ParityProbe instances."
+    )
+    probe_ids = [probe.id for probe in probes]
+    assert len(probe_ids) == len(set(probe_ids)), f"Parity probe ids must be unique: {probe_ids}."
+    return probes
+
+
+def parity_process(
+    rank: int,
+    variant: ParityVariant,
+    master_port: int,
+    recipe_root: Path,
+    parity_module_path: str,
+    skill_id: str,
+    output_dir: Path,
+    result_queue,
+) -> None:
+    """Run one distributed parity worker and write per-rank evidence."""
+    variant_dir = output_dir / "variants" / variant.name
+    variant_dir.mkdir(parents=True, exist_ok=True)
+    result_path = variant_dir / f"rank_{rank}.json"
+
+    try:
+        with distributed_env(
+            rank=rank,
+            world_size=variant.world_size,
+            local_rank=rank,
+            master_port=master_port,
+            master_addr="127.0.0.1",
+        ):
+            from mvp_engine.engine import ENGINE_REGISTRY
+            from mvp_engine.launch import _import_recipe_modules
+
+            parity_path = Path(parity_module_path)
+            spec = importlib.util.spec_from_file_location(parity_path.stem, parity_path)
+            assert spec is not None and spec.loader is not None
+            parity_module = importlib.util.module_from_spec(spec)
+            sys.path.insert(0, str(parity_path.parent))
+            sys.path.insert(0, str(parity_path.parents[1]))
+            try:
+                spec.loader.exec_module(parity_module)
+            finally:
+                sys.path.pop(0)
+                sys.path.pop(0)
+            ctx = ParityContext(
+                recipe_root=recipe_root,
+                skill_id=skill_id,
+                parity_module=parity_module,
+                output_dir=output_dir,
+                variant_results={},
+            )
+            probes = _parity_probes(parity_module, ctx)
+
+            _import_recipe_modules(recipe_root)
+            config = load_smoke_test_config(
+                recipe_root,
+                variant.config_name,
+                output_dir=variant_dir,
+                run_id=f"parity_{variant.name}",
+                config_overrides=variant.config_overrides,
+                extra_override=variant.extra_override,
+            )
+
+            engine = ENGINE_REGISTRY.get(config.engine)(config)
+            for probe in probes:
+                probe.inject(engine=engine, ctx=ctx, variant=variant, rank=rank)
+
+            engine.train()
+
+            evidence = {
+                probe.id: probe.collect(engine=engine, ctx=ctx, variant=variant, rank=rank)
+                for probe in probes
+            }
+            _assert_json_serializable_evidence(evidence, variant_name=variant.name, rank=rank)
+
+        payload = {
+            "variant": variant.name,
+            "rank": rank,
+            "status": "passed",
+            "evidence": evidence,
+        }
+        result_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        result_queue.put((variant.name, rank, True, ""))
+    except BaseException:
+        message = traceback.format_exc()
+        result_path.write_text(
+            json.dumps(
+                {
+                    "variant": variant.name,
+                    "rank": rank,
+                    "status": "failed",
+                    "error": message,
+                    "evidence": {},
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        result_queue.put((variant.name, rank, False, message))
+        raise
+
+
+def _run_variant(
+    *,
+    variant: ParityVariant,
+    recipe_root: Path,
+    parity_module_path: str,
+    skill_id: str,
+    output_dir: Path,
+) -> None:
+    """Run all workers for one variant."""
+    variant_dir = output_dir / "variants" / variant.name
+    variant_dir.mkdir(parents=True, exist_ok=True)
+    for result_path in variant_dir.glob("rank_*.json"):
+        result_path.unlink()
+
+    master_port = find_free_port()
+    context = get_context("spawn")
+    result_queue = context.Queue()
+    processes = [
+        context.Process(
+            target=parity_process,
+            args=(
+                rank,
+                variant,
+                master_port,
+                recipe_root,
+                parity_module_path,
+                skill_id,
+                output_dir,
+                result_queue,
+            ),
+        )
+        for rank in range(variant.world_size)
+    ]
+
+    for process in processes:
+        process.start()
+
+    for process in processes:
+        process.join(PROCESS_TIMEOUT_SECONDS)
+
+    errors = []
+    for process in processes:
+        if process.is_alive():
+            process.terminate()
+            errors.append(f"variant {variant.name!r} rank process {process.pid} timed out.")
+        elif process.exitcode != 0:
+            errors.append(
+                f"variant {variant.name!r} rank process {process.pid} exited with code {process.exitcode}."
+            )
+
+    while True:
+        try:
+            variant_name, rank, passed, message = result_queue.get_nowait()
+        except Empty:
+            break
+        if not passed:
+            errors.append(f"variant {variant_name!r} rank {rank} failed:\n{message}")
+
+    assert not errors, "\n".join(errors)
+
+
+def _load_variant_results(output_dir: Path, variants: tuple[ParityVariant, ...]) -> dict[str, list[dict]]:
+    results: dict[str, list[dict]] = {}
+    for variant in variants:
+        variant_results = []
+        for result_path in sorted((output_dir / "variants" / variant.name).glob("rank_*.json")):
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            assert result.get("status") == "passed", f"{result_path}: parity run did not pass."
+            variant_results.append(result)
+        assert len(variant_results) == variant.world_size, (
+            f"Variant {variant.name!r} produced {len(variant_results)} result files; expected {variant.world_size}."
+        )
+        results[variant.name] = variant_results
+    return results
+
+
+def _assert_json_serializable_evidence(evidence, *, variant_name: str, rank: int) -> None:
+    try:
+        json.dumps(evidence)
+    except TypeError as exc:
+        raise AssertionError(
+            f"Parity evidence for variant {variant_name!r} rank {rank} must be JSON-serializable."
+        ) from exc
+
+
+def test_skill_parity():
+    """Run real parity variants, collect evidence, then compare relationships."""
+    recipe_root = _recipe_root()
+    parity_modules = load_recipe_skill_parity_modules(recipe_root)
+    if not parity_modules:
+        pytest.skip("No recipe-local skill parity probes registered.")
+
+    ran_assertion = False
+    for parity_module in parity_modules:
+        skill_id = Path(parity_module.__file__).resolve().parents[1].name
+        output_dir = recipe_root / PARITY_OUTPUT_DIR / skill_id / Path(parity_module.__file__).stem
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        initial_ctx = ParityContext(
+            recipe_root=recipe_root,
+            skill_id=skill_id,
+            parity_module=parity_module,
+            output_dir=output_dir,
+            variant_results={},
+        )
+        variants_factory = getattr(parity_module, "parity_variants", None)
+        assert callable(variants_factory), f"{parity_module.__name__} must define parity_variants(ctx)."
+        variants = tuple(variants_factory(initial_ctx))
+        assert variants, "parity_variants(ctx) must return at least one ParityVariant."
+        assert all(isinstance(variant, ParityVariant) for variant in variants), (
+            "parity_variants(ctx) must return ParityVariant objects."
+        )
+        probes = _parity_probes(parity_module, initial_ctx)
+
+        for variant in variants:
+            assert variant.world_size >= 1, f"Variant {variant.name!r} must use world_size >= 1."
+            _run_variant(
+                variant=variant,
+                recipe_root=recipe_root,
+                parity_module_path=str(parity_module.__file__),
+                skill_id=skill_id,
+                output_dir=output_dir,
+            )
+
+        final_ctx = ParityContext(
+            recipe_root=recipe_root,
+            skill_id=skill_id,
+            parity_module=parity_module,
+            output_dir=output_dir,
+            variant_results=_load_variant_results(output_dir, variants),
+        )
+
+        for probe in probes:
+            run_parity_probe_assertion(probe, final_ctx)
+            ran_assertion = True
+
+    if not ran_assertion:
+        pytest.skip("No recipe-local skill parity probes registered.")

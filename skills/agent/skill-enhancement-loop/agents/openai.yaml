@@ -1,0 +1,6 @@
+interface:
+  display_name: "Skill Enhancement Loop"
+  short_description: "Fresh-agent loop for improving functional skills"
+  default_prompt: >-
+    Use $skill-enhancement-loop to improve a functional skill with one judged implementation case and independently
+    reviewed transfer plans.

@@ -6,9 +6,9 @@ smoke-test config overrides, and dynamic engine method hooks used by tests.
 """
 
 import importlib.util
-import inspect
 import os
 import socket
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -16,6 +16,7 @@ from types import ModuleType
 import torch.distributed as dist
 from omegaconf import DictConfig, OmegaConf
 
+from mvp_engine.testing.smoke import run_smoke_assertion
 from mvp_engine.utils.misc import get_device
 
 DIST_ENV_KEYS = ("RANK", "WORLD_SIZE", "LOCAL_RANK", "MASTER_ADDR", "MASTER_PORT")
@@ -151,24 +152,113 @@ def inject_engine_hook(engine, method_name: str, *, before=None, after=None):
     setattr(engine, method_name, wrapped)
 
 
-def load_recipe_skill_asserts(recipe_root: Path) -> list[ModuleType]:
-    """Load recipe-local skill assertion modules for a recipe.
+def load_recipe_skill_contract_modules(recipe_root: Path) -> list[ModuleType]:
+    """Load recipe-local skill contract modules for a recipe.
 
-    Assertion modules are discovered under
-    ``<recipe_root>/tests/skills/<skill-id>/asserts.py`` and loaded as isolated
-    Python modules. The returned modules are consumed by structure and smoke
-    tests to extend the recipe's baseline assertions with skill-specific checks.
+    Contract modules live under
+    ``<recipe_root>/tests/skills/<skill-id>/contract/*.py``. Each module may
+    define one or more ``assert_*`` functions. Structure, smoke, and parity use
+    their own loaders and directories.
     """
     recipe_name = recipe_root.name
-    skill_asserts = []
-    for asserts_path in sorted((recipe_root / "tests" / "skills").glob("*/asserts.py")):
-        module_name = f"{recipe_name}_{asserts_path.parent.name.replace('-', '_')}_asserts"
+    contract_modules = []
+    for contract_path in sorted((recipe_root / "tests" / "skills").glob("*/contract/*.py")):
+        skill_name = contract_path.parents[1].name.replace("-", "_")
+        module_name = f"{recipe_name}_{skill_name}_contract_{contract_path.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, contract_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(contract_path.parent))
+        sys.path.insert(0, str(contract_path.parents[1]))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.pop(0)
+            sys.path.pop(0)
+        contract_modules.append(module)
+    return contract_modules
+
+
+def load_recipe_skill_smoke_asserts(recipe_root: Path) -> list[ModuleType]:
+    """Load recipe-local skill smoke assertion modules for a recipe.
+
+    Runtime smoke assertions live under
+    ``<recipe_root>/tests/skills/<skill-id>/smoke/*.py`` so smoke tests can
+    load phase hooks without forcing contract tests to import runtime checks.
+    """
+    modules = []
+    recipe_name = recipe_root.name
+    for smoke_path in sorted((recipe_root / "tests" / "skills").glob("*/smoke/*.py")):
+        skill_name = smoke_path.parents[1].name.replace("-", "_")
+        module_name = f"{recipe_name}_{skill_name}_smoke_{smoke_path.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, smoke_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(smoke_path.parent))
+        sys.path.insert(0, str(smoke_path.parents[1]))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.pop(0)
+            sys.path.pop(0)
+        modules.append(module)
+    return modules
+
+
+def load_recipe_skill_parity_modules(recipe_root: Path) -> list[ModuleType]:
+    """Load recipe-local skill parity modules for a recipe.
+
+    Runtime parity probes live under
+    ``<recipe_root>/tests/skills/<skill-id>/parity/*.py`` so parity tests can
+    run real variants without loading contract or smoke modules.
+    """
+    modules = []
+    recipe_name = recipe_root.name
+    for parity_path in sorted((recipe_root / "tests" / "skills").glob("*/parity/*.py")):
+        skill_name = parity_path.parents[1].name.replace("-", "_")
+        module_name = f"{recipe_name}_{skill_name}_parity_{parity_path.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, parity_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(parity_path.parent))
+        sys.path.insert(0, str(parity_path.parents[1]))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.pop(0)
+            sys.path.pop(0)
+        modules.append(module)
+    return modules
+
+
+def load_recipe_skill_structure_asserts(recipe_root: Path, section: str) -> list[ModuleType]:
+    """Load recipe-local skill structure assertion modules for one section.
+
+    New structure assertions live under
+    ``<recipe_root>/tests/skills/<skill-id>/structure/<section>.py`` where
+    section is one of ``file``, ``config``, or ``engine``.
+    """
+    if section not in {"file", "config", "engine"}:
+        raise ValueError(f"Unknown structure assertion section: {section}")
+
+    recipe_name = recipe_root.name
+    modules = []
+    for asserts_path in sorted((recipe_root / "tests" / "skills").glob(f"*/structure/{section}.py")):
+        skill_name = asserts_path.parents[1].name.replace("-", "_")
+        module_name = f"{recipe_name}_{skill_name}_structure_{section}"
         spec = importlib.util.spec_from_file_location(module_name, asserts_path)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        skill_asserts.append(module)
-    return skill_asserts
+        sys.path.insert(0, str(asserts_path.parent))
+        sys.path.insert(0, str(asserts_path.parents[1]))
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.pop(0)
+            sys.path.pop(0)
+        modules.append(module)
+
+    return modules
 
 
 def read_recipe_source(recipe_root: Path) -> str:
@@ -224,8 +314,4 @@ def _run_skill_asserts(skill_asserts: list[ModuleType], assert_name: str, **payl
         assert_func = getattr(asserts_module, assert_name, None)
         if assert_func is None:
             continue
-        signature = inspect.signature(assert_func)
-        if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
-            assert_func(**payload)
-        else:
-            assert_func(**{name: payload[name] for name in signature.parameters if name in payload})
+        run_smoke_assertion(assert_func, assert_name, **payload)

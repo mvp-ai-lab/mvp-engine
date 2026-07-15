@@ -1,0 +1,73 @@
+"""Recipe-owned settings for byte-identical context-parallel catalog tests.
+
+Copy this file to ``recipes/<recipe>/tests/skills/context-parallel/recipe_config.py``.
+Keep the selected catalog modules unchanged and fill only the settings and
+callables that apply to the recipe.
+"""
+
+from common import call_argument
+
+
+ENGINE_FILE_GLOBS = ("engine/**/*.py",)
+MODEL_FILE_GLOBS = ("model/**/*.py",)
+DATALOADER_METHOD_NAMES = ("prepare_dataloader",)
+DATALOADER_SINK_NAMES = ("build_dataloader",)
+DATASET_SINK_NAMES = ("build_dataset",)
+OPTIMIZER_STEP_CALL_NAMES = ("optimizer.step", "scaler.step")
+
+MODEL_FAMILY_SEQUENCE_FIELDS: tuple[str, ...] = ()
+MODEL_FAMILY_NATIVE_LOCAL_FORWARD = False
+CP_ATTENTION_CLASS_NAMES: tuple[str, ...] = ()
+CP_ATTENTION_REQUIRED_KWARGS: tuple[str, ...] = ()
+# Set for dense paths whose model calls Transformers create_causal_mask.
+# Leave unset only when runtime evidence proves the attention path is mask-free
+# (for example, complete packed varlen metadata with attention_mask=None).
+CP_ATTENTION_MASK_BACKEND: str | None = None
+CP_ATTENTION_MASK_INSTALLER = None
+
+LOGICAL_SAMPLE_EXTRACTOR = None
+MODEL_FAMILY_FIELDS: tuple[str, ...] = ()
+OPTIONAL_MODEL_FAMILY_FIELDS: tuple[str, ...] = ()
+MODEL_FAMILY_FORWARD_EXTRACTOR = None
+MODEL_FAMILY_LOCAL_PROBE = None
+
+AUXILIARY_HIDDEN_TARGET_GETTER = None
+AUXILIARY_HIDDEN_EXTRACTOR = None
+PACKED_TOPOLOGY_CLASS_NAMES: tuple[str, ...] = ()
+PACKED_TOPOLOGY_EXTRACTOR = None
+
+RUNTIME_EVIDENCE_EXTRACTOR = None
+RUNTIME_EVIDENCE_REQUIRED_KEYS: tuple[str, ...] = ()
+
+SMOKE_CONFIG_NAME = "train"
+SMOKE_WORLD_SIZE = 1
+SMOKE_CONFIG_OVERRIDES: tuple[str, ...] = ()
+
+CP_OFF_CONFIG_NAME = "train"
+CP_ON_CONFIG_NAME = "train"
+CP_OFF_WORLD_SIZE = 1
+CP_ON_WORLD_SIZE = 1
+CP_OFF_CONFIG_OVERRIDES: tuple[str, ...] = ()
+CP_ON_CONFIG_OVERRIDES: tuple[str, ...] = ()
+CP_OFF_EXTRA_OVERRIDE: dict | None = None
+CP_ON_EXTRA_OVERRIDE: dict | None = None
+EXPECTED_CP_OFF_CONTEXT_SIZE = 1
+EXPECTED_CP_ON_CONTEXT_SIZE: int | None = None
+EXPECTED_DATA_PARALLEL_WORLD_SIZE: int | None = None
+EXPECTED_GLOBAL_BATCH_SIZE: int | None = None
+PARITY_EVIDENCE_INJECTOR = None
+PARITY_CORE_EVIDENCE_EXTRACTOR = None
+PARITY_GRADIENT_NORM_OBSERVER_INSTALLER = None
+# The collector returns non-empty recipe/model-family evidence; canonical
+# observers add effective_tokens, loss, and gradient_norm.
+PARITY_EVIDENCE_COLLECTOR = None
+PARITY_SEMANTIC_CHECKS: tuple[str, ...] = ()
+# The comparator consumes every rank in the cp_off/cp_on tuples, rejects a
+# missing CP-on rank and every per-rank semantic-payload mutation, and returns
+# exactly {check_name: True} for these names.
+CP_OFF_ON_EVIDENCE_COMPARATOR = None
+
+
+def wrapped_argument(args: tuple, kwargs: dict, name: str, *, position: int | None = None):
+    """Resolve a wrapped forward argument without assuming call style."""
+    return call_argument(args, kwargs, name, position=position)
