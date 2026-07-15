@@ -1,0 +1,505 @@
+name: Blocking CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: blocking-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Pre-commit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Install pre-commit
+        run: python -m pip install --upgrade pip pre-commit
+
+      - name: Run pre-commit
+        run: pre-commit run --all-files
+
+  ai-auto-approve:
+    name: AI Auto Approve
+    needs: lint
+    if: always() && !cancelled() && github.event_name == 'pull_request'
+    uses: ./.github/workflows/ai-auto-approve.yml
+    with:
+      gate_name: Pre-commit
+      gate_conclusion: ${{ needs.lint.result }}
+      head_sha: ${{ github.event.pull_request.head.sha || github.sha }}
+    secrets: inherit
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+
+  detect-gpu-smoke:
+    name: Detect GPU Smoke
+    needs: ai-auto-approve
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      status: ${{ steps.detect.outputs.status }}
+      required: ${{ steps.detect.outputs.required }}
+      authorized: ${{ steps.detect.outputs.authorized }}
+      requested: ${{ steps.detect.outputs.requested }}
+      reason: ${{ steps.detect.outputs.reason }}
+      changed_core_files: ${{ steps.detect.outputs.changed_core_files }}
+    steps:
+      - name: Detect GPU smoke requirement
+        id: detect
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          GPU_SMOKE_APP_BOT_LOGIN: ${{ vars.GPU_SMOKE_APP_BOT_LOGIN || 'mvp-triage[bot]' }}
+          GPU_SMOKE_ENABLED: ${{ vars.GPU_SMOKE_ENABLED || 'false' }}
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              core.setOutput("status", "skipped");
+              core.setOutput("required", "false");
+              core.setOutput("authorized", "false");
+              core.setOutput("requested", "false");
+              core.setOutput("reason", "not a pull_request event");
+              core.setOutput("changed_core_files", "");
+              return;
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const changedCoreFiles = [...new Set(files
+              .flatMap((file) => [file.filename, file.previous_filename].filter(Boolean))
+              .filter((filename) => filename.startsWith("mvp_engine/")))];
+            const allowedPermissions = new Set(["admin", "maintain", "write"]);
+            async function hasWriteAccess(username) {
+              try {
+                const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  username,
+                });
+                return allowedPermissions.has(permission.permission);
+              } catch (error) {
+                if (error.status === 404) return false;
+                throw error;
+              }
+            }
+
+            const sender = context.payload.sender;
+            const senderLogin = sender.login;
+            const trustedAppLogin = process.env.GPU_SMOKE_APP_BOT_LOGIN.toLowerCase();
+            const smokeRequested = context.payload.action === "labeled"
+              && context.payload.label?.name === "gpu-smoke";
+            const hasCoreChanges = changedCoreFiles.length > 0;
+            let authorized = false;
+            if (smokeRequested) {
+              const sentByTrustedApp = sender.type === "Bot"
+                && senderLogin.toLowerCase() === trustedAppLogin;
+              if (sentByTrustedApp) {
+                authorized = true;
+              } else {
+                authorized = await hasWriteAccess(senderLogin);
+              }
+            } else if (hasCoreChanges) {
+              authorized = await hasWriteAccess(pr.user.login);
+            }
+            const required = smokeRequested || hasCoreChanges;
+            const enabled = String(process.env.GPU_SMOKE_ENABLED || "").toLowerCase() === "true";
+
+            let status = "pending";
+            let reason = "GPU smoke is required and authorized.";
+            if (!required) {
+              status = "skipped";
+              reason = "no mvp_engine changes and no gpu-smoke request";
+            } else if (!authorized) {
+              status = "blocked";
+              reason = smokeRequested
+                ? `GPU smoke request from @${senderLogin} is not authorized; write access is required`
+                : "PR author without write access must request GPU smoke with "
+                  + "`@mvp-triage gpu smoke`, `@mvp-triage gpu-smoke`, or label `gpu-smoke`";
+            } else if (!enabled) {
+              status = "not_configured";
+              reason = "GPU smoke runner interface is disabled; set repo variable GPU_SMOKE_ENABLED=true after runner setup";
+            } else if (smokeRequested && !hasCoreChanges) {
+              reason = "GPU smoke was requested by label.";
+            } else if (smokeRequested) {
+              reason = "GPU smoke is required for mvp_engine changes and was requested by label.";
+            } else if (hasCoreChanges) {
+              reason = "GPU smoke is required for mvp_engine changes.";
+            }
+
+            core.setOutput("status", status);
+            core.setOutput("required", String(required));
+            core.setOutput("authorized", String(authorized));
+            core.setOutput("requested", String(smokeRequested));
+            core.setOutput("reason", reason);
+            core.setOutput("changed_core_files", changedCoreFiles.join("\n"));
+
+      - name: Write non-running GPU smoke result
+        if: steps.detect.outputs.status != 'pending'
+        env:
+          GPU_SMOKE_STATUS: ${{ steps.detect.outputs.status }}
+          GPU_SMOKE_REQUIRED: ${{ steps.detect.outputs.required }}
+          GPU_SMOKE_AUTHORIZED: ${{ steps.detect.outputs.authorized }}
+          GPU_SMOKE_REASON: ${{ steps.detect.outputs.reason }}
+          GPU_SMOKE_CHANGED_CORE_FILES: ${{ steps.detect.outputs.changed_core_files }}
+          GPU_SMOKE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GPU_SMOKE_REQUESTED: ${{ steps.detect.outputs.requested }}
+        run: |
+          mkdir -p ci-results
+          {
+            echo "## GPU Smoke"
+            echo
+            echo "- Status: \`${GPU_SMOKE_STATUS}\`"
+            echo "- Required: \`${GPU_SMOKE_REQUIRED}\`"
+            echo "- Authorized: \`${GPU_SMOKE_AUTHORIZED}\`"
+            echo "- Requested: \`${GPU_SMOKE_REQUESTED}\`"
+            echo "- Head SHA: \`${GPU_SMOKE_HEAD_SHA}\`"
+            echo "- Reason: ${GPU_SMOKE_REASON}"
+            if [ -n "$GPU_SMOKE_CHANGED_CORE_FILES" ]; then
+              echo
+              echo "### Changed Core Files"
+              echo
+              while IFS= read -r file; do
+                [ -n "$file" ] && echo "- \`$file\`"
+              done <<< "$GPU_SMOKE_CHANGED_CORE_FILES"
+            fi
+          } > ci-results/gpu-smoke.md
+
+      - name: Upload GPU smoke result
+        if: steps.detect.outputs.status != 'pending'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-results/gpu-smoke.md
+          if-no-files-found: error
+
+  gpu-smoke:
+    name: GPU Smoke
+    needs: detect-gpu-smoke
+    if: needs.detect-gpu-smoke.outputs.status == 'pending'
+    uses: mvp-ai-lab/mvp-engine-private/.github/workflows/gpu-smoke-trusted.yml@main
+    permissions:
+      contents: read
+      pull-requests: read
+
+  verify-gpu-smoke:
+    name: Verify GPU Smoke
+    needs: [detect-gpu-smoke, gpu-smoke]
+    if: always() && !cancelled() && needs.detect-gpu-smoke.outputs.status == 'pending'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Download attempt-specific result
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: gpu-smoke-result
+
+      - name: Verify structured result and Markdown
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          GPU_SMOKE_REPOSITORY: ${{ github.repository }}
+          GPU_SMOKE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          GPU_SMOKE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GPU_SMOKE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GPU_SMOKE_RUN_ID: ${{ github.run_id }}
+          GPU_SMOKE_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GPU_SMOKE_PROFILE: qwen3-vl-8gpu
+          GPU_SMOKE_EXECUTION_BACKEND: local-codex
+          GPU_SMOKE_NODE: lrc-alpha-sg-gpu03
+          GPU_SMOKE_RUNNER_VERSION: "0.1.0"
+          GPU_SMOKE_RUNNER_IMAGE_SHA256: ${{ vars.GPU_SMOKE_RUNNER_IMAGE_SHA256 }}
+          GPU_SMOKE_WORKLOAD_IMAGE_SHA256: ${{ vars.GPU_SMOKE_WORKLOAD_IMAGE_SHA256 }}
+          GPU_SMOKE_HARNESS_SHA256: ${{ vars.GPU_SMOKE_HARNESS_SHA256 }}
+          GPU_SMOKE_REQUIRE_CGROUP: ${{ vars.GPU_SMOKE_REQUIRE_CGROUP || 'true' }}
+        with:
+          script: |
+            const fs = require("fs");
+            const jsonPath = "gpu-smoke-result/gpu-smoke.json";
+            const markdownPath = "gpu-smoke-result/gpu-smoke.md";
+            const sha = /^[0-9a-f]{40}$/;
+            const sha256 = /^sha256:[0-9a-f]{64}$/;
+            const decimal = /^[1-9][0-9]*$/;
+
+            function required(name, pattern = null) {
+              const value = process.env[name] || "";
+              if (!value || (pattern && !pattern.test(value))) {
+                throw new Error(`Invalid verifier environment: ${name}`);
+              }
+              return value;
+            }
+
+            function regularFile(path, maxBytes) {
+              const metadata = fs.lstatSync(path);
+              if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > maxBytes) {
+                throw new Error(`Invalid result artifact: ${path}`);
+              }
+            }
+
+            regularFile(jsonPath, 64 * 1024);
+            regularFile(markdownPath, 256 * 1024);
+            const result = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+            const markdown = fs.readFileSync(markdownPath, "utf8");
+            if (!result || Array.isArray(result) || typeof result !== "object" || !markdown.trim()) {
+              throw new Error("Result JSON or Markdown is empty");
+            }
+
+            const fields = [
+              "schema_version", "status", "repository", "pr_number", "head_sha", "base_sha",
+              "run_id", "run_attempt", "profile", "execution_backend", "node", "runner_version",
+              "runner_image_sha256", "workload_image_sha256", "harness_sha256", "launcher_exit_code",
+              "launcher_pid", "process_group_id", "launcher_start_ticks", "cgroup_path", "cleanup_status",
+              "cleanup_verified", "log_sha256", "log_truncated", "started_at", "finished_at",
+              "error_code", "error_message",
+            ];
+            const actualFields = Object.keys(result).sort();
+            if (JSON.stringify(actualFields) !== JSON.stringify([...fields].sort())) {
+              throw new Error("Result fields do not match the authoritative schema");
+            }
+
+            const repository = required("GPU_SMOKE_REPOSITORY");
+            const profile = required("GPU_SMOKE_PROFILE");
+            const backend = required("GPU_SMOKE_EXECUTION_BACKEND");
+            const node = required("GPU_SMOKE_NODE");
+            if (repository !== "mvp-ai-lab/mvp-engine-private") throw new Error("Repository is not allowlisted");
+            if (profile !== "qwen3-vl-8gpu") throw new Error("Profile is not allowlisted");
+            if (backend !== "local-codex") throw new Error("Execution backend is not allowlisted");
+            if (node !== "lrc-alpha-sg-gpu03") throw new Error("GPU node is not allowlisted");
+
+            const expected = {
+              schema_version: 1,
+              status: "success",
+              repository,
+              pr_number: Number(required("GPU_SMOKE_PR_NUMBER", decimal)),
+              head_sha: required("GPU_SMOKE_HEAD_SHA", sha),
+              base_sha: required("GPU_SMOKE_BASE_SHA", sha),
+              run_id: Number(required("GPU_SMOKE_RUN_ID", decimal)),
+              run_attempt: Number(required("GPU_SMOKE_RUN_ATTEMPT", decimal)),
+              profile,
+              execution_backend: backend,
+              node,
+              runner_version: required("GPU_SMOKE_RUNNER_VERSION"),
+              runner_image_sha256: required("GPU_SMOKE_RUNNER_IMAGE_SHA256", sha256),
+              workload_image_sha256: required("GPU_SMOKE_WORKLOAD_IMAGE_SHA256", sha256),
+              harness_sha256: required("GPU_SMOKE_HARNESS_SHA256", sha256),
+              launcher_exit_code: 0,
+              cleanup_status: "complete",
+              cleanup_verified: true,
+              log_truncated: false,
+              error_code: null,
+              error_message: null,
+            };
+            for (const [name, value] of Object.entries(expected)) {
+              if (result[name] !== value) throw new Error(`Result mismatch: ${name}`);
+            }
+
+            for (const name of ["launcher_pid", "process_group_id", "launcher_start_ticks"]) {
+              if (!Number.isInteger(result[name]) || result[name] <= 1) {
+                throw new Error(`Invalid process identity: ${name}`);
+              }
+            }
+            if (result.launcher_pid !== result.process_group_id) {
+              throw new Error("Launcher PID and process-group ID differ");
+            }
+            if (!sha256.test(String(result.log_sha256 || ""))) throw new Error("Invalid log SHA256");
+
+            const requireCgroup = process.env.GPU_SMOKE_REQUIRE_CGROUP || "true";
+            if (!["true", "false"].includes(requireCgroup)) throw new Error("Invalid cgroup policy");
+            if (requireCgroup === "true") {
+              if (typeof result.cgroup_path !== "string" || !result.cgroup_path.startsWith("/sys/fs/cgroup/")) {
+                throw new Error("Delegated cgroup evidence is required");
+              }
+            } else if (result.cgroup_path !== null && typeof result.cgroup_path !== "string") {
+              throw new Error("Invalid cgroup path");
+            }
+
+            for (const name of ["started_at", "finished_at"]) {
+              if (typeof result[name] !== "string" || !result[name].endsWith("Z") || !Number.isFinite(Date.parse(result[name]))) {
+                throw new Error(`Invalid UTC timestamp: ${name}`);
+              }
+            }
+            if (Date.parse(result.finished_at) < Date.parse(result.started_at)) {
+              throw new Error("finished_at precedes started_at");
+            }
+            if (!markdown.includes(`\`${expected.head_sha}\``) || !markdown.includes("GPU Smoke: SUCCESS")) {
+              throw new Error("Markdown does not match the success result");
+            }
+            if (!markdown.includes("### Codex smoke summary")) {
+              throw new Error("Codex smoke summary is missing");
+            }
+            core.info("GPU smoke verification passed");
+
+  ci-required:
+    name: CI Required
+    needs: [lint, ai-auto-approve, detect-gpu-smoke, gpu-smoke, verify-gpu-smoke]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - name: Download GPU smoke result
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-results
+
+      - name: Comment experiment results
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
+          GPU_SMOKE_JOB_RESULT: ${{ needs.gpu-smoke.result }}
+          GPU_SMOKE_VERIFY_RESULT: ${{ needs.verify-gpu-smoke.result }}
+          GPU_SMOKE_REASON: ${{ needs.detect-gpu-smoke.outputs.reason }}
+          GPU_SMOKE_STATUS: ${{ needs.detect-gpu-smoke.outputs.status }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- mvp-engine:experiment-results -->";
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pullRequest = context.payload.pull_request;
+            const rows = [
+              ["Pre-commit", process.env.LINT_RESULT],
+              ["AI Auto Approve", process.env.AI_AUTO_APPROVE_RESULT],
+              [
+                "GPU Smoke",
+                process.env.GPU_SMOKE_STATUS === "pending"
+                  ? process.env.GPU_SMOKE_JOB_RESULT
+                  : process.env.GPU_SMOKE_STATUS,
+              ],
+              ["GPU Smoke Artifact Verification", process.env.GPU_SMOKE_VERIFY_RESULT],
+            ];
+            const artifactIsTrusted = process.env.GPU_SMOKE_STATUS !== "pending"
+              || process.env.GPU_SMOKE_VERIFY_RESULT === "success";
+            const gpuSmokeDetail = artifactIsTrusted && fs.existsSync("ci-results/gpu-smoke.md")
+              ? fs.readFileSync("ci-results/gpu-smoke.md", "utf8").trim()
+              : `## GPU Smoke\n\n- Status: \`${process.env.GPU_SMOKE_STATUS || "unknown"}\`\n- Reason: ${process.env.GPU_SMOKE_REASON || "n/a"}`;
+            const body = [
+              marker,
+              "## Experiment Results",
+              "",
+              `Reviewed commit: \`${pullRequest.head.sha}\``,
+              "",
+              "| Check | Result |",
+              "| --- | --- |",
+              ...rows.map(([name, result]) => `| ${name} | \`${result}\` |`),
+              "",
+              gpuSmokeDetail,
+            ].join("\n");
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pullRequest.number,
+              per_page: 100,
+            });
+            const { data: currentPullRequest } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullRequest.number,
+            });
+            if (currentPullRequest.state !== "open" || currentPullRequest.head.sha !== pullRequest.head.sha) {
+              core.info(
+                `Skipped stale experiment result for PR #${pullRequest.number} at ${pullRequest.head.sha}.`,
+              );
+              return;
+            }
+            const existing = comments.find((comment) => (comment.body || "").includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              return;
+            }
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pullRequest.number,
+              body,
+            });
+
+      - name: Check required jobs
+        env:
+          AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
+          GPU_SMOKE_JOB_RESULT: ${{ needs.gpu-smoke.result }}
+          GPU_SMOKE_VERIFY_RESULT: ${{ needs.verify-gpu-smoke.result }}
+          GPU_SMOKE_STATUS: ${{ needs.detect-gpu-smoke.outputs.status }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: |
+          failed=0
+
+          check_job() {
+            name="$1"
+            result="$2"
+            allow_skipped="$3"
+            echo "$name: $result"
+            if [ "$result" = "success" ]; then
+              return
+            fi
+            if [ "$allow_skipped" = "true" ] && [ "$result" = "skipped" ]; then
+              return
+            fi
+            failed=1
+          }
+
+          check_job "AI Auto Approve" "$AI_AUTO_APPROVE_RESULT" "true"
+          check_job "Pre-commit" "$LINT_RESULT" "false"
+          case "$GPU_SMOKE_STATUS" in
+            skipped)
+              echo "GPU Smoke: skipped"
+              ;;
+            pending)
+              check_job "GPU Smoke" "$GPU_SMOKE_JOB_RESULT" "false"
+              check_job "GPU Smoke Artifact Verification" "$GPU_SMOKE_VERIFY_RESULT" "false"
+              ;;
+            blocked|not_configured)
+              echo "GPU Smoke: $GPU_SMOKE_STATUS"
+              failed=1
+              ;;
+            *)
+              echo "GPU Smoke: unknown status '$GPU_SMOKE_STATUS'"
+              failed=1
+              ;;
+          esac
+          exit "$failed"

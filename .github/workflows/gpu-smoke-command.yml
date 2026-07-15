@@ -1,0 +1,94 @@
+name: GPU Smoke Command
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  request-gpu-smoke:
+    name: Request GPU Smoke
+    if: >
+      github.event.issue.pull_request &&
+      (contains(github.event.comment.body, '@mvp-triage gpu smoke') ||
+      contains(github.event.comment.body, '@mvp-triage gpu-smoke'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Authorize GPU smoke request
+        id: authorize
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issueNumber = context.payload.issue.number;
+            const commenter = context.payload.comment.user.login;
+            const commenterType = context.payload.comment.user.type;
+
+            if (commenterType !== "User") {
+              core.setOutput("authorized", "false");
+              return;
+            }
+
+            const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner,
+              repo,
+              username: commenter,
+            });
+            const allowed = new Set(["admin", "maintain", "write"]);
+            if (!allowed.has(permission.permission)) {
+              core.setOutput("authorized", "false");
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body: `GPU smoke request ignored: @${commenter} does not have write access.`,
+              });
+              return;
+            }
+
+            core.setOutput("authorized", "true");
+
+      - name: Create MVP Triage App token
+        id: app-token
+        if: steps.authorize.outputs.authorized == 'true'
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.AI_REVIEW_APP_ID }}
+          private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+          permission-issues: write
+
+      - name: Trigger GPU smoke label event
+        if: steps.authorize.outputs.authorized == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issueNumber = context.payload.issue.number;
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              labels: ["gpu-smoke"],
+            });
+
+      - name: Confirm GPU smoke request
+        if: steps.authorize.outputs.authorized == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const issueNumber = context.payload.issue.number;
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              body: "GPU smoke requested. The `gpu-smoke` label will trigger Blocking CI.",
+            });

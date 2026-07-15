@@ -1,9 +1,20 @@
 name: AI Auto Approve
 
 on:
-  workflow_run:
-    workflows: ["Lint"]
-    types: [completed]
+  workflow_call:
+    inputs:
+      gate_name:
+        required: false
+        type: string
+        default: ""
+      gate_conclusion:
+        required: false
+        type: string
+        default: ""
+      head_sha:
+        required: false
+        type: string
+        default: ""
 
 permissions:
   actions: read
@@ -15,21 +26,43 @@ jobs:
   ai-auto-approve:
     runs-on: ubuntu-latest
     steps:
+      - name: Check AI review app credentials
+        id: ai-review-app
+        env:
+          AI_REVIEW_APP_ID: ${{ secrets.AI_REVIEW_APP_ID }}
+          AI_REVIEW_APP_PRIVATE_KEY: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$AI_REVIEW_APP_ID" ] && [ -n "$AI_REVIEW_APP_PRIVATE_KEY" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### AI review skipped"
+              echo
+              echo "AI_REVIEW_APP_ID or AI_REVIEW_APP_PRIVATE_KEY is not configured."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Create GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@v1
+        if: steps.ai-review-app.outputs.available == 'true'
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
         with:
           app-id: ${{ secrets.AI_REVIEW_APP_ID }}
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
 
       - name: Review PR and auto-approve low-risk changes
-        uses: actions/github-script@v7
+        if: steps.ai-review-app.outputs.available == 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
         env:
           CODEX_LB_API_KEY: ${{ secrets.CODEX_LB_API_KEY }}
           CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai/backend-api/codex' }}
           CODEX_LB_MODEL: ${{ vars.CODEX_LB_MODEL || 'gpt-5.5' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
           AI_REVIEW_MAX_DIFF_LINES: ${{ vars.AI_REVIEW_MAX_DIFF_LINES || '150' }}
+          SOURCE_GATE_NAME: ${{ inputs.gate_name }}
+          SOURCE_GATE_CONCLUSION: ${{ inputs.gate_conclusion }}
+          SOURCE_HEAD_SHA: ${{ inputs.head_sha }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
@@ -37,9 +70,18 @@ jobs:
 
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const run = context.payload.workflow_run;
+            const pullRequestPayload = context.payload.pull_request || null;
+            const run = {
+              conclusion: process.env.SOURCE_GATE_CONCLUSION || null,
+              head_sha: process.env.SOURCE_HEAD_SHA || pullRequestPayload?.head?.sha || context.sha,
+              pull_requests: pullRequestPayload ? [{ number: pullRequestPayload.number }] : [],
+            };
+            const sourceWorkflowName = process.env.SOURCE_GATE_NAME || "Blocking CI";
             const approvalMarker = "<!-- ai-auto-approve:low-risk -->";
             const commentMarker = "<!-- ai-pr-review:summary -->";
+            const githubChangePolicyWarning = "This PR modifies .github/workflows/**. Workflow changes may only be "
+              + "submitted by active MVP AI Lab members. Remove these changes or open an issue for an internal member "
+              + "to implement them.";
             const maxChangedFiles = Number.parseInt(process.env.AI_REVIEW_MAX_CHANGED_FILES || "10", 10);
             const maxDiffLines = Number.parseInt(process.env.AI_REVIEW_MAX_DIFF_LINES || "150", 10);
             const codexApiKey = process.env.CODEX_LB_API_KEY || "";
@@ -140,6 +182,26 @@ jobs:
 
             function formatReviewSequenceItem(value, pr, files) {
               return highlightCodeReferences(linkChangedFiles(String(value).trim(), pr, files));
+            }
+
+            function fileTouchesGithubDirectory(file) {
+              return [file.filename, file.previous_filename]
+                .filter(Boolean)
+                .map((filename) => normalizePath(filename))
+                .some((filename) => filename.startsWith(".github/"));
+            }
+
+            async function isActiveOrganizationMember(username) {
+              try {
+                const { data: membership } = await github.rest.orgs.getMembershipForUser({
+                  org: owner,
+                  username,
+                });
+                return membership.state === "active";
+              } catch (error) {
+                if (error.status === 404) return false;
+                throw error;
+              }
             }
 
             function deniedPathReason(filename) {
@@ -325,6 +387,7 @@ jobs:
               aiRejected,
               approvalState,
               approvalError,
+              githubChangePolicyViolation,
             }) {
               const changeDescription = asList(aiDecision.change_description, [
                 `Changed ${pr.changed_files} file(s) with ${pr.additions} additions and ${pr.deletions} deletions.`,
@@ -355,6 +418,9 @@ jobs:
                 "",
                 `- Decision: **${decision}**`,
                 `- AI risk level: \`${aiDecision.risk_level || "unknown"}\``,
+                ...(githubChangePolicyViolation
+                  ? ["", `<strong>${githubChangePolicyWarning}</strong>`]
+                  : []),
                 "",
                 "<details>",
                 "<summary>ℹ️ Gate Details</summary>",
@@ -505,7 +571,7 @@ jobs:
 
             const pullRequests = run.pull_requests || [];
             if (pullRequests.length === 0) {
-              await writeSummary("AI review skipped", ["Lint run is not associated with a pull request."]);
+              await writeSummary("AI review skipped", [`${sourceWorkflowName} run is not associated with a pull request.`]);
               return;
             }
 
@@ -519,14 +585,35 @@ jobs:
             });
 
             const gateFailures = [];
-            if (run.conclusion !== "success") {
-              gateFailures.push(`Lint concluded '${run.conclusion || "unknown"}'.`);
+            const changedGithubFiles = files.filter((file) => fileTouchesGithubDirectory(file));
+            let githubChangePolicyBlocked = false;
+            let githubChangePolicyViolation = false;
+            if (changedGithubFiles.length > 0) {
+              try {
+                const activeMember = await isActiveOrganizationMember(pr.user.login);
+                if (!activeMember) {
+                  githubChangePolicyBlocked = true;
+                  githubChangePolicyViolation = true;
+                  gateFailures.push(
+                    `${pr.user.login} is not an active ${owner} organization member and changed protected `
+                      + ".github content.",
+                  );
+                }
+              } catch (error) {
+                githubChangePolicyBlocked = true;
+                gateFailures.push(
+                  `Could not verify active ${owner} organization membership for ${pr.user.login}: ${error.message}.`,
+                );
+              }
+            }
+            if (run.conclusion && run.conclusion !== "success") {
+              gateFailures.push(`${sourceWorkflowName} concluded '${run.conclusion || "unknown"}'.`);
             }
             if (pr.draft) {
               gateFailures.push("PR is still a draft.");
             }
-            if (pr.head.sha !== run.head_sha) {
-              gateFailures.push(`PR head changed after Lint ran (${run.head_sha} -> ${pr.head.sha}).`);
+            if (run.head_sha && pr.head.sha !== run.head_sha) {
+              gateFailures.push(`PR head changed after ${sourceWorkflowName} ran (${run.head_sha} -> ${pr.head.sha}).`);
             }
 
             const totalDiffLines = pr.additions + pr.deletions;
@@ -604,7 +691,9 @@ jobs:
 
             let approvalState = "not-approved";
             let approvalError = "";
-            if (alreadyApproved) {
+            if (githubChangePolicyBlocked) {
+              approvalState = "policy-blocked";
+            } else if (alreadyApproved) {
               approvalState = "already-approved";
             } else if (gateFailures.length === 0 && aiRejected.length === 0) {
               try {
@@ -636,6 +725,7 @@ jobs:
               aiRejected,
               approvalState,
               approvalError,
+              githubChangePolicyViolation,
             });
             const commentAction = await upsertPrComment(prNumber, commentBody);
 

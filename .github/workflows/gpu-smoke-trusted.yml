@@ -1,0 +1,52 @@
+name: Trusted GPU Smoke
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dispatch:
+    name: Dispatch GPU Smoke
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, linux, x64, mvp-gpu03]
+    timeout-minutes: 60
+    env:
+      GPU_SMOKE_REPOSITORY: ${{ github.repository }}
+      GPU_SMOKE_PR_NUMBER: ${{ github.event.pull_request.number }}
+      GPU_SMOKE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      GPU_SMOKE_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      GPU_SMOKE_RUN_ID: ${{ github.run_id }}
+      GPU_SMOKE_RUN_ATTEMPT: ${{ github.run_attempt }}
+      GPU_SMOKE_RESULT_JSON: >-
+        /var/lib/mvp-gpu-smoke/exports/${{ github.run_id }}-${{ github.run_attempt }}/gpu-smoke.json
+      GPU_SMOKE_RESULT_MD: >-
+        /var/lib/mvp-gpu-smoke/exports/${{ github.run_id }}-${{ github.run_attempt }}/gpu-smoke.md
+    steps:
+      - name: Dispatch exact-SHA GPU smoke
+        id: dispatch
+        continue-on-error: true
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        env:
+          GPU_SMOKE_GITHUB_TOKEN: ${{ github.token }}
+        run: exec /opt/mvp-gpu-smoke/bin/mvp-gpu-smoke-runner
+
+      - name: Upload authoritative GPU smoke result
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gpu-smoke-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.GPU_SMOKE_RESULT_JSON }}
+            ${{ env.GPU_SMOKE_RESULT_MD }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Enforce dispatcher outcome
+        if: always() && !cancelled()
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        env:
+          DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+        run: test "$DISPATCH_OUTCOME" = success
