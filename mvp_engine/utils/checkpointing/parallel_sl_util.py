@@ -228,13 +228,15 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer = None,
     scheduler: torch.optim.lr_scheduler.LRScheduler = None,
     scaler: GradientScaler = None,
-    step: int = 0,
-    epoch: int = 0,
-    _accumulate_step: int = 0,
     prefix: str = "",
     hf_enable: bool = False,
+    engine_state: dict[str, Any] | None = None,
+    data_state: dict[str, Any] | None = None,
 ) -> None:
     """Save model, optimizer, and engine state for the current distributed mesh."""
+    if prefix == "" and engine_state is None:
+        raise ValueError("engine_state is required for a full checkpoint.")
+
     backend = _infer_checkpoint_backend(mesh)
 
     if prefix == "":
@@ -252,7 +254,7 @@ def save_checkpoint(
         engine_path.mkdir(parents=True, exist_ok=True)
 
         dist.barrier()
-        torch.save(rng_state, engine_path / f"rank_{rank}.pt")
+        torch.save({"rng": rng_state, "data": data_state}, engine_path / f"rank_{rank}.pt")
 
     if backend == "ddp" and not is_main_process():
         return
@@ -303,17 +305,12 @@ def save_checkpoint(
         return
 
     if is_main_process():
-        # Save engine state with scheduler, scaler, and rng states
-        engine_state = {
-            "step": step,
-            "epoch": epoch,
-            "_accumulate_step": _accumulate_step,
-        }
+        saved_engine_state = dict(engine_state)
         if scheduler is not None:
-            engine_state["scheduler"] = scheduler.state_dict()
+            saved_engine_state["scheduler"] = scheduler.state_dict()
         if scaler is not None:
-            engine_state["scaler"] = scaler.state_dict()
-        torch.save(engine_state, cur_checkpoint_dir / "engine.pt")
+            saved_engine_state["scaler"] = scaler.state_dict()
+        torch.save(saved_engine_state, cur_checkpoint_dir / "engine.pt")
 
 
 def load_checkpoint(
@@ -327,7 +324,8 @@ def load_checkpoint(
     restore_engine_state: bool = True,
     restore_rng_state: bool = True,
     hf_enable: bool = False,
-) -> dict[str, int] | None:
+    restore_data_state: bool = True,
+) -> dict[str, Any] | None:
     """Load checkpoint from disk.
 
     Args:
@@ -340,9 +338,10 @@ def load_checkpoint(
         prefix: (Optional) Prefix to load state into.
         restore_engine_state: Whether to restore engine state such as step and epoch.
         restore_rng_state: Whether to restore RNG state.
+        restore_data_state: Whether to return rank-local data state.
 
     Returns:
-        dict: Engine state containing 'step', 'epoch', '_accumulate_step'.
+        The saved engine state.
     """
     backend = _infer_checkpoint_backend(mesh)
     checkpoint_dir = Path(ckpt_path)
@@ -409,16 +408,20 @@ def load_checkpoint(
     if scaler is not None and "scaler" in engine_state:
         scaler.load_state_dict(engine_state["scaler"])
 
-    # Restore RNG states if available in checkpoint
-    if restore_rng_state:
+    rank_data_state = None
+    if restore_rng_state or restore_data_state:
         rank = get_rank()
         rng_path = checkpoint_dir / "engine" / f"rank_{rank}.pt"
         if os.path.exists(rng_path):
-            rng_state = torch.load(
+            rank_state = torch.load(
                 rng_path,
                 map_location="cpu",
                 weights_only=False,
             )
+            rng_state = rank_state["rng"]
+            rank_data_state = rank_state.get("data")
+            if not restore_rng_state:
+                rng_state = {}
             if "torch_rng_state" in rng_state:
                 torch.set_rng_state(rng_state["torch_rng_state"])
             accelerator_type = rng_state.get("accelerator_type")
@@ -433,8 +436,6 @@ def load_checkpoint(
             if "numpy_rng_state" in rng_state:
                 np.random.set_state(rng_state["numpy_rng_state"])
 
-    return {
-        "step": engine_state["step"],
-        "epoch": engine_state["epoch"],
-        "_accumulate_step": engine_state["_accumulate_step"],
-    }
+    if restore_data_state and rank_data_state is not None:
+        engine_state["_rank_data_state"] = rank_data_state
+    return engine_state

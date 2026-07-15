@@ -109,7 +109,16 @@ class BaseLoopConfig(BaseModel):
     model_config = ConfigDict(frozen=False)
 
     policy: Literal["iter", "epoch"] = "iter"
-    total_steps: int = Field(10000, ge=1)
+    total_steps: int | None = 10000
+    total_epochs: int | None = Field(None, ge=1)
+
+    @field_validator("total_steps")
+    @classmethod
+    def validate_total_steps(cls, value: int | None) -> int | None:
+        """Allow a positive step count, null, or ``-1`` for later resolution."""
+        if value is not None and (value == 0 or value < -1):
+            raise ValueError("`loop.total_steps` must be positive, null, or exactly -1.")
+        return value
 
 
 class BaseEngineConfig(BaseModel):

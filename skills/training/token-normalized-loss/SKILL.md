@@ -58,7 +58,7 @@ chunked causal-LM patch.
 
 In `backward_step()`:
 
-- advance gradient accumulation and set sync state;
+- read the accumulation boundary from `ctx.is_step_end`;
 - compute `local_micro_loss_sum = outputs["loss"].sum()`;
 - read `effective_tokens` and `total_tokens` from the batch;
 - call `accumulate_microbatch(...)`;
@@ -66,7 +66,7 @@ In `backward_step()`:
 
 ### 4. Reduce And Rescale
 
-At the synchronized optimizer step:
+At the loop-owned optimizer-step boundary:
 
 ```python
 stats = self.token_loss_kit.reduce_window()

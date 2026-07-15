@@ -1,6 +1,7 @@
 """Base training engine pipeline and hook definitions."""
 
 import logging
+import math
 import os
 import platform
 import secrets
@@ -8,7 +9,6 @@ import shutil
 import socket
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Type, Union
@@ -37,28 +37,15 @@ from mvp_engine.utils.log.backend import FileBackend, TerminalBackend, WandbBack
 from mvp_engine.utils.log.timer import Timer
 from mvp_engine.utils.misc import calculate_model_size, get_device, get_git_info
 from mvp_engine.utils.training import (
-    GradientAccumulationState,
     GradientScaler,
     accumulate_gradients,
     clip_grad_norm_,
 )
 
+from .loop import EngineLoop, MicrobatchContext
+
 logging.captureWarnings(True)
 logging.basicConfig(level=os.environ.get("LOGLEVEL", "ERROR").upper())
-
-
-@dataclass
-class TrainStepContext:
-    """Mutable state for one training micro-batch."""
-
-    data: Any
-    step: int
-    epoch: int
-    micro_step: int
-    outputs: dict[str, Any] | None = None
-    loss: torch.Tensor | None = None
-    should_sync: bool = False
-    optimizer_step_completed: bool = False
 
 
 class Engine(ABC):
@@ -87,8 +74,7 @@ class Engine(ABC):
         optimizer: Optimizer instance.
         scheduler: Learning rate scheduler.
         scaler: Gradient scaler for mixed precision.
-        epoch: Current epoch number.
-        step: Global optimization step counter.
+        train_loop: Training progress and boundary state.
     """
 
     ConfigClass: ClassVar[Type[BaseEngineConfig]] = BaseEngineConfig
@@ -105,9 +91,7 @@ class Engine(ABC):
     scheduler: torch.optim.lr_scheduler.LRScheduler
     scaler: GradientScaler
 
-    epoch: int = 0  # current epoch
-    step: int = 0  # current optimization step = (epoch * len(train_loader) + micro_step) / gradient_accumulation_steps
-    ga_state: GradientAccumulationState
+    train_loop: EngineLoop
 
     timer: Timer  # timer for tracking per-batch time and ETA
 
@@ -155,10 +139,22 @@ class Engine(ABC):
     @property
     def total_steps(self) -> int:
         """Total number of optimization steps for the training run."""
+        configured_total = self.config.loop.total_steps
         if self.loop_policy == "iter":
-            return self.config.loop.total_steps
-        else:
-            raise NotImplementedError(f"Unsupported loop policy: {self.loop_policy}")
+            if configured_total is not None and configured_total > 0:
+                return int(configured_total)
+            raise ValueError("`loop.total_steps` must be resolved before training starts.")
+
+        try:
+            microbatches_per_epoch = len(self.train_loader)
+        except (AttributeError, TypeError):
+            if configured_total is not None and configured_total > 0:
+                return int(configured_total)
+            raise ValueError("An epoch loop without total_steps requires a sized training dataloader.") from None
+
+        total_epochs = int(self.config.loop.total_epochs)
+        window_size = int(self.config.optim.gradient_accumulation_steps)
+        return math.ceil(microbatches_per_epoch * total_epochs / window_size)
 
     @property
     def project_dir(self) -> Path:
@@ -175,23 +171,21 @@ class Engine(ABC):
         """Training loop policy: 'iter' or 'epoch'."""
         return self.config.loop.policy
 
-    @property
-    def _accumulate_step(self) -> int:
-        """Backward-compatible view of the current accumulation micro-step."""
-        return self.ga_state.micro_step
-
-    @_accumulate_step.setter
-    def _accumulate_step(self, value: int) -> None:
-        """Set the current accumulation micro-step for backward compatibility."""
-        self.ga_state.micro_step = int(value)
-
-    @property
-    def progress(self) -> float:
-        """Training progress as a float between 0 and 1."""
-        if self.loop_policy == "iter":
-            return self.step / self.total_steps
-        else:
-            raise ValueError(f"Unsupported loop policy: {self.loop_policy}")
+    def prepare_loop(self, workflow: str) -> EngineLoop:
+        """Create an independent progress loop for a workflow."""
+        if workflow == "train":
+            config = self.config.loop
+            return EngineLoop(
+                policy=config.policy,
+                total_steps=config.total_steps,
+                total_epochs=config.total_epochs,
+                window_size=self.config.optim.gradient_accumulation_steps,
+            )
+        return EngineLoop(
+            policy="epoch",
+            total_epochs=1,
+            window_size=1,
+        )
 
     @property
     def unwrapped_model(self) -> torch.nn.Module:
@@ -297,9 +291,14 @@ class Engine(ABC):
             force: If True, save regardless of save_interval.
         """
         save_interval = self.config.checkpoint.interval
-        if (not force and (self.step % save_interval != 0)) or self.config.dev_mode:
+        steps_completed = self.train_loop.state.steps_completed
+        epochs_completed = self.train_loop.state.epochs_completed
+        if (not force and (steps_completed % save_interval != 0)) or self.config.dev_mode:
             return
-        logger.info(f"Saving checkpoint for step {self.step}...")
+        if self.train_loop.state.micro_step:
+            logger.warning("Skipping checkpoint because an accumulation window is still open.")
+            return
+        logger.info(f"Saving checkpoint for step {steps_completed}...")
 
         checkpoints_dir: Path = self.project_dir / "checkpoints"
 
@@ -307,7 +306,7 @@ class Engine(ABC):
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
 
         cur_checkpoint_dir = checkpoints_dir / (
-            f"{self.loop_policy}_{self.epoch if self.loop_policy == 'epoch' else self.step}"
+            f"{self.loop_policy}_{epochs_completed if self.loop_policy == 'epoch' else steps_completed}"
         )
 
         # Keep only last N checkpoints
@@ -333,9 +332,10 @@ class Engine(ABC):
             self.optimizer,
             scheduler=self.scheduler,
             scaler=self.scaler,
-            step=self.step,
-            epoch=self.epoch,
-            _accumulate_step=self._accumulate_step,
+            engine_state={
+                "loops": {"train": self.train_loop.state_dict()},
+            },
+            data_state=self.data_state_dict(),
             hf_enable=self.config.checkpoint.hf_enable,
         )
 
@@ -368,17 +368,33 @@ class Engine(ABC):
             self.scaler if restore_training_state else None,
             restore_engine_state=restore_training_state,
             restore_rng_state=restore_rng_state,
+            restore_data_state=restore_training_state,
             hf_enable=self.config.checkpoint.hf_enable,
         )
         if engine_state is None:
             return
 
-        self.step = engine_state["step"]
-        self.epoch = engine_state["epoch"]
-        self._accumulate_step = engine_state["_accumulate_step"]
+        self.train_loop.load_state_dict(engine_state["loops"]["train"])
+
+        data_state = engine_state.get("_rank_data_state")
+        if data_state is not None:
+            self.load_data_state_dict(data_state)
 
         if hasattr(self, "timer"):
-            self.timer.set_progress(self.step, self.total_steps)
+            self.timer.set_progress(self.train_loop.state.steps_completed, self.total_steps)
+
+    def data_state_dict(self) -> dict[str, Any] | None:
+        """Return rank-local training dataloader state when supported."""
+        state_dict = getattr(self.train_loader, "state_dict", None)
+        if not callable(state_dict):
+            return None
+        return {"train": state_dict()}
+
+    def load_data_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore rank-local training dataloader state when supported."""
+        load_state_dict = getattr(self.train_loader, "load_state_dict", None)
+        if callable(load_state_dict) and "train" in state:
+            load_state_dict(state["train"])
 
     """
     Train workflow:
@@ -403,6 +419,7 @@ class Engine(ABC):
         logger.info("Building DataLoader...")
         self.train_loader = self.prepare_dataloader("train")
         self.evaluate_loader = self.prepare_dataloader("evaluate")
+        self.train_loop = self.prepare_loop("train")
 
         logger.info("Building Model...")
         self.model = self.prepare_model()
@@ -412,7 +429,6 @@ class Engine(ABC):
 
         logger.info("Building Optimizer...")
         self.optimizer = self.prepare_optimizer()
-        self.ga_state = GradientAccumulationState(self.config.optim.gradient_accumulation_steps)
 
         logger.info("Building Scheduler...")
         self.scheduler = self.prepare_scheduler()
@@ -463,57 +479,50 @@ class Engine(ABC):
 
         self.model.train()
         self.timer.start()
-        self.timer.set_progress(self.step)
+        self.timer.set_progress(self.train_loop.state.steps_completed)
 
-        while self.progress < 1.0:
+        while not self.train_loop.should_stop:
+            microbatches_before = self.train_loop.state.microbatches_completed
             train_loader_iter = iter(self.train_loader)
-            try:
-                while True:
-                    if self.progress >= 1.0:
-                        break  # In case it's a infinity loader
-
-                    with self.timer.scope("data_time"):
+            while not self.train_loop.should_stop:
+                with self.timer.scope("data_time"):
+                    try:
                         data = next(train_loader_iter)
-                        ctx = TrainStepContext(
-                            data=data,
-                            step=self.step,
-                            epoch=self.epoch,
-                            micro_step=self.ga_state.micro_step,
-                        )
-                        prepared = self.train_pre_step(ctx)
-                        if prepared is not None and prepared is not ctx:
-                            ctx.data = prepared
+                    except StopIteration:
+                        if self.train_loop.state.microbatches_completed == microbatches_before:
+                            raise ValueError("The training dataloader must yield at least one micro-batch.") from None
+                        self.train_loop.complete_epoch()
+                        logger.info(f"Starting epoch {self.train_loop.state.epochs_completed}...")
+                        break
+
+                with self.train_loop.microbatch() as ctx:
+                    ctx.data = data
+                    prepared = self.train_pre_step(ctx)
+                    if prepared is not None and prepared is not ctx:
+                        ctx.data = prepared
 
                     with self.timer.scope("exec_time"):
                         self.train_exec_step(ctx)
 
-                    if not ctx.optimizer_step_completed:
-                        continue
-
                     assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
 
-                    self.step += 1
+                if ctx.is_step_end:
                     self.timer.tick()
-
                     self.train_post_step(ctx)
-
                     self.save()
-            except StopIteration:
-                self.epoch += 1
-                logger.info(f"Starting epoch {self.epoch}...")
-                continue
 
-    def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
+    def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Preprocess the input data before training step."""
         pass
 
-    def train_exec_step(self, ctx: TrainStepContext) -> None:
+    def train_exec_step(self, ctx: MicrobatchContext) -> None:
         """Execute forward, backward, and optimizer phases for one micro-batch."""
         self.forward_step(ctx)
         self.backward_step(ctx)
-        self.optimizer_step(ctx)
+        if ctx.is_step_end:
+            self.optimizer_step(ctx)
 
-    def forward_step(self, ctx: TrainStepContext) -> None:
+    def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run the model forward pass and store outputs in the step context."""
         # Forward pass with mixed precision autocast
         with torch.autocast(
@@ -524,24 +533,19 @@ class Engine(ABC):
             outputs = self.model(ctx.data)
         ctx.outputs = outputs
 
-    def backward_step(self, ctx: TrainStepContext) -> None:
-        """Scale loss, advance accumulation state, and run backward."""
+    def backward_step(self, ctx: MicrobatchContext) -> None:
+        """Scale loss and run backward using the loop-owned boundary."""
         assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
         assert "loss" in ctx.outputs, "The model output must contain 'loss' key."
         assert "logs" in ctx.outputs, "The model output must contain 'logs' key."
 
-        ctx.should_sync = self.ga_state.advance()
+        ctx.loss = ctx.outputs["loss"] / ctx.window_size
 
-        ctx.loss = ctx.outputs["loss"] / self.config.optim.gradient_accumulation_steps
-
-        with accumulate_gradients(self.model, sync=ctx.should_sync):
+        with accumulate_gradients(self.model, sync=ctx.is_step_end):
             self.scaler.scale(ctx.loss).backward()
 
-    def optimizer_step(self, ctx: TrainStepContext) -> None:
+    def optimizer_step(self, ctx: MicrobatchContext) -> None:
         """Apply optimizer, scaler, scheduler, and timer updates at sync steps."""
-        if not ctx.should_sync:
-            return
-
         self.scaler.unscale_(self.optimizer)
 
         max_grad_norm = self.config.optim.clip_grad_norm
@@ -553,9 +557,7 @@ class Engine(ABC):
         self.scheduler.step()
         self.optimizer.zero_grad(set_to_none=True)
 
-        ctx.optimizer_step_completed = True
-
-    def train_post_step(self, ctx: TrainStepContext) -> None:
+    def train_post_step(self, ctx: MicrobatchContext) -> None:
         """Log optimizer-step metrics and save checkpoints."""
         other_logs = {
             "eta": self.timer.eta_string,
@@ -569,7 +571,7 @@ class Engine(ABC):
 
         logger.log_metrics(
             {**ctx.outputs["logs"], **other_logs},
-            step=self.step,
+            step=self.train_loop.state.steps_completed,
             total_steps=self.total_steps,
         )
 

@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, DistributedSampler
 
 from mvp_engine.distributed.parallelize import parallelize_model
-from mvp_engine.engine import ENGINE_REGISTRY, Engine, TrainStepContext
+from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import OptimKit
 from mvp_engine.utils.log import logger
 
@@ -100,7 +100,7 @@ class MagicTransformerEngine(Engine):
             num_training_steps=self.total_steps,
         )
 
-    def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
+    def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Move the fake token batch to the active device."""
         data: dict[str, torch.Tensor] = ctx.data
         ctx.data = {
@@ -109,9 +109,10 @@ class MagicTransformerEngine(Engine):
         }
         return ctx
 
-    def forward_step(self, ctx: TrainStepContext) -> None:
+    def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run one next-token prediction step and collect metrics."""
         data: TrainBatch = ctx.data
+        ctx.sample_count = int(data["input_ids"].shape[0])
         self._last_batch_size = int(data["input_ids"].shape[0])
         self._last_seq_len = int(data["input_ids"].shape[1])
 

@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from mvp_engine.distributed.parallelize import parallelize_model
-from mvp_engine.engine import ENGINE_REGISTRY, Engine, TrainStepContext
+from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import (
     LLMDataKit,
     LLMDataSpec,
@@ -122,7 +122,7 @@ class Qwen3Engine(Engine):
         )
 
         # Step 4: when total_steps=-1, consume one finite packed data pass to estimate one-epoch steps.
-        if int(self.config.loop.total_steps) == -1:
+        if self.config.loop.total_steps == -1:
             estimation_spec = LLMDataSpec(
                 source=LLMSourceSpec(
                     dataset_path=self.config.data.train_path,
@@ -218,9 +218,10 @@ class Qwen3Engine(Engine):
             num_training_steps=self.total_steps,
         )
 
-    def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
+    def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Move one micro-batch to device and build packed text model inputs."""
         batch: ModelInputs = self.data_kit.to_device(ctx.data, self.device)
+        ctx.sample_count = int(batch["num_source_samples"].sum())
         ctx.data = prepare_packed_model_inputs(
             batch,
             attn_implementation=getattr(self.unwrapped_model.config, "_attn_implementation", None),
@@ -228,7 +229,7 @@ class Qwen3Engine(Engine):
         )
         return ctx
 
-    def forward_step(self, ctx: TrainStepContext) -> None:
+    def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run one forward pass and accumulate micro-batch FLOPs."""
         data: ModelInputs = ctx.data
         with torch.autocast(
@@ -262,14 +263,12 @@ class Qwen3Engine(Engine):
             },
         }
 
-    def backward_step(self, ctx: TrainStepContext) -> None:
+    def backward_step(self, ctx: MicrobatchContext) -> None:
         """Backward one micro-batch with delayed global token normalization."""
         outputs = ctx.outputs
         assert outputs is not None, "The forward step must populate ctx.outputs."
         assert "loss" in outputs, "The model output must contain 'loss' key."
         assert "logs" in outputs, "The model output must contain 'logs' key."
-
-        ctx.should_sync = self.ga_state.advance()
 
         local_micro_loss_sum = outputs["loss"].sum()
         micro_effective_token_count = int(ctx.data["effective_tokens"])
@@ -284,7 +283,7 @@ class Qwen3Engine(Engine):
         if not self.token_loss_kit.guard_loss(
             local_micro_loss_sum,
             micro_effective_token_count,
-            step=int(self.step),
+            step=ctx.step_before,
         ):
             local_micro_loss_sum = local_micro_loss_sum * 0.0
 
@@ -296,14 +295,11 @@ class Qwen3Engine(Engine):
         )
 
         ctx.loss = loss
-        with accumulate_gradients(self.model, sync=ctx.should_sync):
+        with accumulate_gradients(self.model, sync=ctx.is_step_end):
             self.scaler.scale(ctx.loss).backward()
 
-    def optimizer_step(self, ctx: TrainStepContext) -> None:
+    def optimizer_step(self, ctx: MicrobatchContext) -> None:
         """Scale accumulated gradients by global tokens and apply the optimizer step."""
-        if not ctx.should_sync:
-            return
-
         token_loss_stats = self.token_loss_kit.reduce_window()
 
         self.scaler.unscale_(self.optimizer)
@@ -326,10 +322,9 @@ class Qwen3Engine(Engine):
         outputs["global_effective_token_count"] = token_loss_stats.global_effective_tokens
         outputs["global_loss_sum"] = token_loss_stats.global_loss_sum
         ctx.outputs["step_lrs"] = step_lrs
-        ctx.optimizer_step_completed = True
         self.token_loss_kit.reset()
 
-    def train_post_step(self, ctx: TrainStepContext) -> None:
+    def train_post_step(self, ctx: MicrobatchContext) -> None:
         """Log one synchronized optimizer step and save checkpoints."""
         outputs = ctx.outputs
 
@@ -363,6 +358,6 @@ class Qwen3Engine(Engine):
 
         logger.log_metrics(
             outputs["logs"],
-            step=self.step,
+            step=self.train_loop.state.steps_completed,
             total_steps=self.total_steps,
         )

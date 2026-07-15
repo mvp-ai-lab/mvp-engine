@@ -142,13 +142,13 @@ class Qwen3VLLoopConfig(BaseLoopConfig):
 
     model_config = ConfigDict(frozen=False)
 
-    total_steps: int = -1
+    total_steps: int | None = -1
 
     @field_validator("total_steps")
     @classmethod
-    def validate_total_steps(cls, value: int) -> int:
+    def validate_total_steps(cls, value: int | None) -> int | None:
         """Allow a positive step count or ``-1`` for dataset-based inference."""
-        if value == 0 or value < -1:
+        if value is not None and (value == 0 or value < -1):
             raise ValueError("`loop.total_steps` must be positive or exactly -1.")
         return value
 

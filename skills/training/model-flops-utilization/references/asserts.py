@@ -49,9 +49,9 @@ def test_engine_structure(engine_class: type) -> None:
 def assert_train_post_step_end(engine: Any, ctx: Any) -> None:
     """Verify a real training step produced a valid MFU log entry when peak is known."""
     outputs = getattr(ctx, "outputs", None)
-    assert isinstance(outputs, dict), "TrainStepContext outputs must be a dict after train_post_step."
+    assert isinstance(outputs, dict), "MicrobatchContext outputs must be a dict after train_post_step."
     logs = outputs.get("logs")
-    assert isinstance(logs, dict), "TrainStepContext outputs must contain a logs dict."
+    assert isinstance(logs, dict), "MicrobatchContext outputs must contain a logs dict."
 
     if "perf/mfu" not in logs:
         return
