@@ -14,7 +14,8 @@ jobs:
       github.event.issue.pull_request &&
       (contains(github.event.comment.body, '@mvp-triage gpu smoke') ||
       contains(github.event.comment.body, '@mvp-triage gpu-smoke'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
+    timeout-minutes: 10
     steps:
       - name: Create MVP Triage App token
         id: app-token

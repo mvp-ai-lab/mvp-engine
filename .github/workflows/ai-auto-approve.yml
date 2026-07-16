@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   ai-auto-approve:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
     steps:
       - name: Check AI review app credentials

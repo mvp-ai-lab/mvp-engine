@@ -18,7 +18,8 @@ concurrency:
 jobs:
   lint:
     name: Pre-commit
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -56,7 +57,8 @@ jobs:
     name: Detect GPU Smoke
     needs: ai-auto-approve
     if: always() && !cancelled()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -213,7 +215,7 @@ jobs:
     name: Verify GPU Smoke
     needs: [detect-gpu-smoke, gpu-smoke]
     if: always() && !cancelled() && needs.detect-gpu-smoke.outputs.status == 'pending'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
     permissions:
       actions: read
@@ -363,7 +365,8 @@ jobs:
     name: CI Required
     needs: [lint, ai-auto-approve, detect-gpu-smoke, gpu-smoke, verify-gpu-smoke]
     if: always() && !cancelled()
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
