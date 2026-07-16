@@ -226,14 +226,16 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer = None,
     scheduler: torch.optim.lr_scheduler.LRScheduler = None,
     scaler: GradientScaler = None,
-    step: int = 0,
-    epoch: int = 0,
-    _accumulate_step: int = 0,
     prefix: str = "",
     hf_enable: bool = False,
+    engine_state: dict[str, Any] | None = None,
+    data_state: dict[str, Any] | None = None,
     hook_state: list[dict[str, Any]] | None = None,
 ) -> None:
     """Save model, optimizer, and engine state for the current distributed mesh."""
+    if prefix == "" and engine_state is None:
+        raise ValueError("engine_state is required for a full checkpoint.")
+
     backend = _infer_checkpoint_backend(mesh)
 
     if prefix == "":
@@ -243,8 +245,6 @@ def save_checkpoint(
             "python_rng_state": random.getstate(),
             "numpy_rng_state": np.random.get_state(),
         }
-        if hook_state is not None:
-            rng_state["hooks"] = hook_state
         if accelerator_type is not None and accelerator_rng_state is not None:
             rng_state["accelerator_type"] = accelerator_type
             rng_state["accelerator_rng_state"] = accelerator_rng_state
@@ -253,7 +253,10 @@ def save_checkpoint(
         engine_path.mkdir(parents=True, exist_ok=True)
 
         dist.barrier()
-        torch.save(rng_state, engine_path / f"rank_{rank}.pt")
+        rank_state = {"rng": rng_state, "data": data_state}
+        if hook_state is not None:
+            rank_state["hooks"] = hook_state
+        torch.save(rank_state, engine_path / f"rank_{rank}.pt")
 
     if backend == "ddp" and not is_main_process():
         return
@@ -304,17 +307,12 @@ def save_checkpoint(
         return
 
     if is_main_process():
-        # Save engine state with scheduler, scaler, and rng states
-        engine_state = {
-            "step": step,
-            "epoch": epoch,
-            "_accumulate_step": _accumulate_step,
-        }
+        saved_engine_state = dict(engine_state)
         if scheduler is not None:
-            engine_state["scheduler"] = scheduler.state_dict()
+            saved_engine_state["scheduler"] = scheduler.state_dict()
         if scaler is not None:
-            engine_state["scaler"] = scaler.state_dict()
-        torch.save(engine_state, cur_checkpoint_dir / "engine.pt")
+            saved_engine_state["scaler"] = scaler.state_dict()
+        torch.save(saved_engine_state, cur_checkpoint_dir / "engine.pt")
 
 
 def load_checkpoint(
@@ -328,6 +326,7 @@ def load_checkpoint(
     restore_engine_state: bool = True,
     restore_rng_state: bool = True,
     hf_enable: bool = False,
+    restore_data_state: bool = True,
     restore_hook_state: bool = False,
 ) -> dict[str, Any] | None:
     """Load checkpoint from disk.
@@ -340,12 +339,13 @@ def load_checkpoint(
         scheduler: (Optional) Learning rate scheduler to load state into.
         scaler: (Optional) Gradient scaler to load state into.
         prefix: (Optional) Prefix to load state into.
-        restore_engine_state: Whether to restore engine state such as step and epoch.
+        restore_engine_state: Whether to restore workflow and training state.
         restore_rng_state: Whether to restore RNG state.
+        restore_data_state: Whether to return rank-local data state.
         restore_hook_state: Whether to restore registered Hook state.
 
     Returns:
-        dict: Engine state containing 'step', 'epoch', '_accumulate_step'.
+        The saved engine state.
     """
     backend = _infer_checkpoint_backend(mesh)
     checkpoint_dir = Path(ckpt_path)
@@ -415,7 +415,7 @@ def load_checkpoint(
     rank_state = None
     rank = get_rank()
     rank_state_path = checkpoint_dir / "engine" / f"rank_{rank}.pt"
-    if (restore_rng_state or restore_hook_state) and os.path.exists(rank_state_path):
+    if (restore_rng_state or restore_data_state or restore_hook_state) and os.path.exists(rank_state_path):
         rank_state = torch.load(
             rank_state_path,
             map_location="cpu",
@@ -424,7 +424,7 @@ def load_checkpoint(
 
         # Restore RNG states if available in checkpoint
         if restore_rng_state:
-            rng_state = rank_state
+            rng_state = rank_state.get("rng", {})
             if "torch_rng_state" in rng_state:
                 torch.set_rng_state(rng_state["torch_rng_state"])
             accelerator_type = rng_state.get("accelerator_type")
@@ -439,11 +439,8 @@ def load_checkpoint(
             if "numpy_rng_state" in rng_state:
                 np.random.set_state(rng_state["numpy_rng_state"])
 
-    restored_state = {
-        "step": engine_state["step"],
-        "epoch": engine_state["epoch"],
-        "_accumulate_step": engine_state["_accumulate_step"],
-    }
-    if restore_hook_state and isinstance(rank_state, dict) and "hooks" in rank_state:
-        restored_state["hooks"] = rank_state["hooks"]
-    return restored_state
+    if restore_data_state and isinstance(rank_state, dict) and rank_state.get("data") is not None:
+        engine_state["_rank_data_state"] = rank_state["data"]
+    if restore_hook_state and isinstance(rank_state, dict) and rank_state.get("hooks") is not None:
+        engine_state["hooks"] = rank_state["hooks"]
+    return engine_state

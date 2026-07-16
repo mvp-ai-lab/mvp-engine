@@ -43,10 +43,11 @@ from __future__ import annotations
 
 import inspect
 import math
-from copy import deepcopy
 from collections.abc import Mapping
+from copy import deepcopy
 
 from common import apply_recipe_config
+
 from mvp_engine.testing.parity import (
     ParityContext,
     ParityProbe,
@@ -143,7 +144,7 @@ class CPOffOnEvidenceProbe(ParityProbe):
 
     def inject(self, *, engine, ctx: ParityContext, variant: ParityVariant, rank: int) -> None:
         """Install recipe-local observers before one variant run."""
-        setattr(engine, "_cp_parity_start_step", int(engine.step))
+        setattr(engine, "_cp_parity_start_step", int(engine.train_loop.state.steps_completed))
         injector = ctx.setting("PARITY_EVIDENCE_INJECTOR", PARITY_EVIDENCE_INJECTOR)
         if injector is not None:
             assert callable(injector), "PARITY_EVIDENCE_INJECTOR must be callable when set."
@@ -225,6 +226,7 @@ class CPOffOnEvidenceProbe(ParityProbe):
 
 def _runtime_evidence(engine, variant: ParityVariant, rank: int, *, start_step: int) -> dict[str, object]:
     summary = engine.parallel_mesh.summary()
+    end_step = int(engine.train_loop.state.steps_completed)
     micro_batch_size = int(engine.config.data.batch_size)
     accumulation_steps = int(engine.config.optim.gradient_accumulation_steps)
     data_parallel_world_size = int(engine.parallel_mesh.dp.world_size)
@@ -239,8 +241,8 @@ def _runtime_evidence(engine, variant: ParityVariant, rank: int, *, start_step: 
         "gradient_accumulation_steps": accumulation_steps,
         "effective_global_batch_size": effective_global_batch_size,
         "configured_global_batch_size": int(engine.config.optim.global_batch_size),
-        "steps_completed": int(engine.step) - int(start_step),
-        "end_step": int(engine.step),
+        "steps_completed": end_step - int(start_step),
+        "end_step": end_step,
         "mesh": {
             "dim_names": list(summary["dim_names"]),
             "shape": list(summary["shape"]),
@@ -258,8 +260,7 @@ def _install_core_observers(engine, extractor, gradient_observer_installer) -> N
     _install_gradient_norm_observer(engine, gradient_observer_installer)
 
     def after_optimizer(_engine, _result, step_ctx) -> None:
-        if not bool(step_ctx.optimizer_step_completed):
-            return
+        assert bool(step_ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
         evidence = _default_core_evidence(step_ctx, engine)
         if extractor is not None:
             extra = extractor(engine=engine, ctx=step_ctx)
@@ -574,9 +575,7 @@ def _assert_rank_runtime(items: list[dict], *, expected_world: int, variant_name
             f"{variant_name} did not complete a real training step."
         )
         assert int(item["micro_batch_size"]) >= 1, f"{variant_name} micro batch must be positive."
-        assert int(item["gradient_accumulation_steps"]) >= 1, (
-            f"{variant_name} accumulation steps must be positive."
-        )
+        assert int(item["gradient_accumulation_steps"]) >= 1, f"{variant_name} accumulation steps must be positive."
         assert int(item["effective_global_batch_size"]) == int(item["configured_global_batch_size"]), (
             f"{variant_name} configured global batch does not match actual DP × micro batch × accumulation."
         )

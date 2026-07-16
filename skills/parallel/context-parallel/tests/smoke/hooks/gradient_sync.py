@@ -13,7 +13,12 @@ Test metadata:
 
 from __future__ import annotations
 
-from common import apply_recipe_config, assert_cp_grad_sync_executed, instrument_cp_grad_sync
+from common import (
+    apply_recipe_config,
+    assert_cp_grad_sync_executed,
+    instrument_cp_grad_sync,
+)
+
 from mvp_engine.testing.smoke import smoke_assertion
 
 
@@ -45,11 +50,11 @@ def assert_before_train_end(engine) -> None:
 )
 def assert_optimizer_step_start(engine, ctx) -> None:
     """Record the per-step baseline needed to reject cumulative false passes."""
-    del ctx
     cp_config = engine.config.parallel.backend_kwargs.cp
     context_size = engine.parallel_mesh.cp.world_size
     if context_size <= 1 or not bool(cp_config.grad_sync):
         return
+    assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
     engine._cp_smoke_grad_sync_calls_before_step = int(getattr(engine, "_cp_smoke_grad_sync_calls", 0))
 
 
@@ -70,11 +75,7 @@ def assert_optimizer_step_end(engine, ctx) -> None:
     before = getattr(engine, "_cp_smoke_grad_sync_calls_before_step", None)
     assert isinstance(before, int), "The CP gradient-sync per-step baseline was not recorded."
     after = int(getattr(engine, "_cp_smoke_grad_sync_calls", 0))
-    if not bool(ctx.should_sync):
-        assert after == before, "CP gradient sync ran on an optimizer step that should not synchronize."
-        return
-
-    assert bool(ctx.optimizer_step_completed), "The synchronized optimizer step did not complete."
+    assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
     assert after == before + 1, (
         f"The synchronized optimizer step must execute CP grad sync exactly once; calls changed {before} -> {after}."
     )

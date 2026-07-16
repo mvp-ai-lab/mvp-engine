@@ -7,7 +7,7 @@ from torch.utils.data import DataLoader, DistributedSampler
 
 from mvp_engine.distributed.parallelize import parallelize_model
 from mvp_engine.distributed.utils import is_main_process
-from mvp_engine.engine import ENGINE_REGISTRY, Engine, TrainStepContext
+from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import OptimKit
 from mvp_engine.utils.log import logger
 from mvp_engine.utils.misc import calculate_model_size
@@ -104,7 +104,7 @@ class ViTClassificationEngine(Engine):
             num_training_steps=self.total_steps,
         )
 
-    def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
+    def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Move a batch from the dataloader onto the current device."""
         data: tuple[torch.Tensor, torch.Tensor] = ctx.data
         pixel_values, labels = data
@@ -114,9 +114,10 @@ class ViTClassificationEngine(Engine):
         }
         return ctx
 
-    def forward_step(self, ctx: TrainStepContext) -> None:
+    def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run the forward pass and collect training metrics."""
         data: TrainBatch = ctx.data
+        ctx.sample_count = int(data["pixel_values"].shape[0])
         with torch.autocast(
             device_type=self.device_type,
             dtype=self.dtype,

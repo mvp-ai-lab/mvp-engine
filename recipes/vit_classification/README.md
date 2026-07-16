@@ -10,7 +10,7 @@ This recipe focuses on a plain ImageNet-style classification example with
 - `model/vit.py`: builds the HuggingFace ViT classifier. The template defaults to
   local random initialization so users do not need to download weights up front.
 - `engine/vit_classification_engine.py`: minimal training hooks on top of the
-  shared `Engine`, using `TrainStepContext` for batch preparation and forward metrics.
+  shared `Engine`, using `MicrobatchContext` for batch preparation and forward metrics.
 - `configs/train.yaml`: a small, readable starter config.
 
 ## Expected real dataset layout

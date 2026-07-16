@@ -5,8 +5,9 @@ from typing import TYPE_CHECKING
 from mvp_engine.utils.registry import Registry
 
 if TYPE_CHECKING:
-    from .engine import Engine, TrainStepContext
+    from .engine import Engine
     from .hooks import EngineStage, Hook, HookContext, HookManager, hook, on
+    from .loop import EngineLoop, LoopState, MicrobatchContext
 
 ENGINE_REGISTRY = Registry()
 
@@ -14,11 +15,13 @@ ENGINE_REGISTRY = Registry()
 __all__ = [
     "Engine",
     "ENGINE_REGISTRY",
+    "EngineLoop",
     "EngineStage",
     "Hook",
     "HookContext",
     "HookManager",
-    "TrainStepContext",
+    "LoopState",
+    "MicrobatchContext",
     "hook",
     "on",
 ]
@@ -26,12 +29,17 @@ __all__ = [
 
 def __getattr__(name: str):
     """Lazily resolve engine exports without importing the engine module eagerly."""
-    if name in {"Engine", "TrainStepContext"}:
-        from .engine import Engine, TrainStepContext
+    if name == "Engine":
+        from .engine import Engine
+
+        return Engine
+    if name in {"EngineLoop", "LoopState", "MicrobatchContext"}:
+        from .loop import EngineLoop, LoopState, MicrobatchContext
 
         exports = {
-            "Engine": Engine,
-            "TrainStepContext": TrainStepContext,
+            "EngineLoop": EngineLoop,
+            "LoopState": LoopState,
+            "MicrobatchContext": MicrobatchContext,
         }
         return exports[name]
     if name in {

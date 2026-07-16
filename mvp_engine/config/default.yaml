@@ -41,6 +41,7 @@ optim:
 loop:
   policy: "iter"
   total_steps: 10000
+  total_epochs: null
 
 checkpoint:
   keep_n: 5

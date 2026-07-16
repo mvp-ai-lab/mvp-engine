@@ -10,7 +10,7 @@ from mvp_dataset import TorchLoader
 from transformers import get_scheduler
 
 from mvp_engine.distributed.parallelize import parallelize_model
-from mvp_engine.engine import ENGINE_REGISTRY, Engine, TrainStepContext
+from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.utils.log import logger
 
 from ..configs.schema import MinimalVLMConfig
@@ -124,7 +124,7 @@ class MinimalVLMEngine(Engine):
             num_training_steps=self.total_steps,
         )
 
-    def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
+    def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Prepare one micro-batch for forward."""
         data: ModelInputs = ctx.data
         batch: ModelInputs = {}
@@ -136,13 +136,14 @@ class MinimalVLMEngine(Engine):
         ctx.data = batch
         return ctx
 
-    def forward_step(self, ctx: TrainStepContext) -> None:
+    def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run one forward pass and collect training metrics.
 
         Args:
             ctx: Current training step context.
         """
         data: ModelInputs = ctx.data
+        ctx.sample_count = int(data["input_ids"].shape[0])
         with torch.autocast(
             device_type=self.device_type,
             dtype=self.dtype,

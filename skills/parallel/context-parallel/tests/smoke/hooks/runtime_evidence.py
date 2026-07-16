@@ -26,14 +26,13 @@ from pathlib import Path
 
 import torch
 import torch.distributed as dist
-
 from common import (
     apply_recipe_config,
     assert_cp_grad_sync_executed,
     instrument_cp_grad_sync,
 )
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 RUNTIME_EVIDENCE_EXTRACTOR = None
 RUNTIME_EVIDENCE_REQUIRED_KEYS: tuple[str, ...] = ()
@@ -65,8 +64,7 @@ def assert_before_train_end(engine) -> None:
 )
 def assert_optimizer_step_end(engine, ctx) -> None:
     """Capture one completed-step evidence record."""
-    if not bool(ctx.optimizer_step_completed):
-        return
+    assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
     evidence = _default_step_evidence(ctx)
     if RUNTIME_EVIDENCE_EXTRACTOR is not None:
         assert callable(RUNTIME_EVIDENCE_EXTRACTOR), "RUNTIME_EVIDENCE_EXTRACTOR must be callable when set."
@@ -100,7 +98,8 @@ def assert_after_train_end(engine) -> None:
     """Write invocation-scoped JSON evidence after the real train path completes."""
     observations = list(getattr(engine, _OBS_ATTR, ()))
     assert observations, "No completed optimizer-step evidence was collected."
-    assert int(engine.step) >= 1, "The smoke run did not complete an optimizer step."
+    steps_completed = int(engine.train_loop.state.steps_completed)
+    assert steps_completed >= 1, "The smoke run did not complete an optimizer step."
     assert_cp_grad_sync_executed(engine)
 
     raw_output_dir = os.environ.get("MVP_CP_RUNTIME_EVIDENCE_DIR")
@@ -120,7 +119,7 @@ def assert_after_train_end(engine) -> None:
         "status": "completed",
         "rank": rank,
         "world_size": int(engine.parallel_mesh.global_world_size),
-        "step": int(engine.step),
+        "step": steps_completed,
         "mesh": _mesh_evidence(engine.parallel_mesh),
         "cp_grad_sync": {
             "calls": int(getattr(engine, "_cp_smoke_grad_sync_calls", 0)),
@@ -138,8 +137,7 @@ def _default_step_evidence(ctx) -> dict[str, object]:
     outputs = ctx.outputs if isinstance(ctx.outputs, Mapping) else {}
     data = ctx.data if isinstance(ctx.data, Mapping) else {}
     evidence: dict[str, object] = {
-        "optimizer_step_completed": bool(ctx.optimizer_step_completed),
-        "should_sync": bool(ctx.should_sync),
+        "is_step_end": bool(ctx.is_step_end),
     }
     for source, source_key, target_key in (
         (data, "effective_tokens", "local_effective_tokens"),

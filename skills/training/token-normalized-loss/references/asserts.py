@@ -47,12 +47,12 @@ def test_engine_structure(engine_class: type) -> None:
 def assert_train_post_step_end(engine, ctx) -> None:
     """Verify one real optimizer step produced valid token-normalized logs."""
     outputs = getattr(ctx, "outputs", None)
-    if not getattr(ctx, "optimizer_step_completed", False):
+    if not getattr(ctx, "is_step_end", False):
         return
 
-    assert isinstance(outputs, dict), "TrainStepContext outputs must be a dict after train_post_step."
+    assert isinstance(outputs, dict), "MicrobatchContext outputs must be a dict after train_post_step."
     logs = outputs.get("logs")
-    assert isinstance(logs, dict), "TrainStepContext outputs must contain logs."
+    assert isinstance(logs, dict), "MicrobatchContext outputs must contain logs."
 
     for key in ("train/loss", "tokens/total", "tokens/effective", "perf/toks_per_sec"):
         assert key in logs, f"Token-normalized training must log {key}."
