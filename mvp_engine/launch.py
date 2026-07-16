@@ -106,17 +106,13 @@ def main(config: DictConfig) -> None:
     config = OmegaConf.merge(OmegaConf.create(default_config), config)
 
     engine = ENGINE_REGISTRY.get(config.engine)(config)
-
-    workflow = config.get("workflow", "train")
-    if workflow == "train":
-        engine.train()
-    elif workflow == "evaluate":
-        engine.evaluate()
-    else:
-        if hasattr(engine, workflow):
-            getattr(engine, workflow)()
-        else:
+    try:
+        workflow = config.get("workflow", "train")
+        if not hasattr(engine, workflow):
             raise ValueError(f"Unknown workflow: {workflow}")
+        getattr(engine, workflow)()
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":

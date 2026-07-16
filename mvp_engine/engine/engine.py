@@ -28,6 +28,12 @@ from mvp_engine.distributed.utils import (
     get_local_rank,
     is_main_process,
 )
+from mvp_engine.engine.hooks import (
+    EngineStage,
+    HookManager,
+    hook,
+    wrap_engine_hook_stages,
+)
 from mvp_engine.utils.checkpointing.parallel_sl_util import (
     load_checkpoint,
     save_checkpoint,
@@ -111,13 +117,29 @@ class Engine(ABC):
 
     timer: Timer  # timer for tracking per-batch time and ETA
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Wrap direct overrides of inherited Engine Hook stages."""
+        super().__init_subclass__(**kwargs)
+        wrap_engine_hook_stages(cls)
+
     def __init__(self, config: DictConfig):
         """Validate config and initialize distributed, runtime, seed, and logging state."""
+        self.hooks = HookManager(self)
         self.config = self.prepare_config(config)
+        self.prepare_hooks()
         self.prepare_parallel()
         self.prepare_runtime_info()
         self.set_seed(self.config.seed, self.config.deterministic)
         self.prepare_logger()
+
+    def prepare_hooks(self) -> None:
+        """Register Hooks after configuration validation."""
+
+    def dispose(self) -> None:
+        """Release resources owned by registered Hooks."""
+        hook_manager = self.__dict__.get("hooks")
+        if hook_manager is not None:
+            hook_manager.dispose()
 
     def prepare_config(self, config: DictConfig) -> BaseEngineConfig:
         """Convert an OmegaConf config into the validated Pydantic config model."""
@@ -209,12 +231,14 @@ class Engine(ABC):
         """
         set_seed(seed, deterministic)
 
+    @hook(EngineStage.PREPARE_PARALLEL)
     def prepare_parallel(self) -> None:
         """Initialize distributed training backend."""
         initialize_process_group()
         mesh_cfg = self.config.parallel.mesh.model_dump()
         self.parallel_mesh = ParallelMesh.initialize(self.device.type, mesh_cfg)
 
+    @hook(EngineStage.PREPARE_RUNTIME_INFO)
     def prepare_runtime_info(self) -> None:
         """Inject runtime metadata that depends on the initialized distributed state."""
         git_info = get_git_info()
@@ -233,6 +257,7 @@ class Engine(ABC):
 
         runtime.output_dir = str(Path(self.config.project.dir) / runtime.run_id)
 
+    @hook(EngineStage.PREPARE_LOGGER)
     def prepare_logger(self) -> None:
         """Initialize logging backends based on configuration."""
         logger_backends = []
@@ -274,22 +299,27 @@ class Engine(ABC):
             ),
         )
 
+    @hook(EngineStage.PREPARE_MODEL)
     @abstractmethod
     def prepare_model(self) -> torch.nn.Module:
         """Build and return the model instance."""
 
+    @hook(EngineStage.PREPARE_OPTIMIZER)
     @abstractmethod
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Build and return the optimizer instance."""
 
+    @hook(EngineStage.PREPARE_SCHEDULER)
     @abstractmethod
     def prepare_scheduler(self) -> torch.optim.lr_scheduler.LRScheduler:
         """Build and return the scheduler instance."""
 
+    @hook(EngineStage.PREPARE_DATALOADER)
     @abstractmethod
     def prepare_dataloader(self, workflow: str = "train") -> DataLoader:
         """Build and return the dataloader instance for the given stage."""
 
+    @hook(EngineStage.SAVE)
     def save(self, force: bool = False) -> None:
         """Save training checkpoint to disk.
 
@@ -326,6 +356,7 @@ class Engine(ABC):
         cur_checkpoint_dir.mkdir(parents=True, exist_ok=True)
         torch.distributed.barrier()
 
+        hook_state = self.hooks.state_dict()
         save_checkpoint(
             self.parallel_mesh.device_mesh,
             cur_checkpoint_dir,
@@ -337,10 +368,12 @@ class Engine(ABC):
             epoch=self.epoch,
             _accumulate_step=self._accumulate_step,
             hf_enable=self.config.checkpoint.hf_enable,
+            hook_state=hook_state or None,
         )
 
         torch.distributed.barrier()
 
+    @hook(EngineStage.LOAD)
     def load(
         self,
         ckpt_path: Union[str, PathLike],
@@ -368,6 +401,7 @@ class Engine(ABC):
             self.scaler if restore_training_state else None,
             restore_engine_state=restore_training_state,
             restore_rng_state=restore_rng_state,
+            restore_hook_state=restore_training_state,
             hf_enable=self.config.checkpoint.hf_enable,
         )
         if engine_state is None:
@@ -376,6 +410,8 @@ class Engine(ABC):
         self.step = engine_state["step"]
         self.epoch = engine_state["epoch"]
         self._accumulate_step = engine_state["_accumulate_step"]
+        if "hooks" in engine_state:
+            self.hooks.load_state_dict(engine_state["hooks"])
 
         if hasattr(self, "timer"):
             self.timer.set_progress(self.step, self.total_steps)
@@ -390,12 +426,14 @@ class Engine(ABC):
      v   3. after_train: Final checkpoint and evaluation
     """
 
+    @hook(EngineStage.TRAIN)
     def train(self) -> None:
         """Execute complete training pipeline."""
         self.before_train()
         self.do_train()
         self.after_train()
 
+    @hook(EngineStage.BEFORE_TRAIN)
     def before_train(self) -> None:
         """Initialize all components before training starts."""
         logger.log_config(self.config.model_dump())
@@ -439,6 +477,7 @@ class Engine(ABC):
             window_size=self.config.log.timer_window_size,
         )
 
+    @hook(EngineStage.DO_TRAIN)
     def do_train(self) -> None:
         """Execute the main training loop based on loop_policy."""
         logger.info(
@@ -503,16 +542,19 @@ class Engine(ABC):
                 logger.info(f"Starting epoch {self.epoch}...")
                 continue
 
+    @hook(EngineStage.TRAIN_PRE_STEP)
     def train_pre_step(self, ctx: TrainStepContext) -> TrainStepContext:
         """Preprocess the input data before training step."""
         pass
 
+    @hook(EngineStage.TRAIN_EXEC_STEP)
     def train_exec_step(self, ctx: TrainStepContext) -> None:
         """Execute forward, backward, and optimizer phases for one micro-batch."""
         self.forward_step(ctx)
         self.backward_step(ctx)
         self.optimizer_step(ctx)
 
+    @hook(EngineStage.FORWARD_STEP)
     def forward_step(self, ctx: TrainStepContext) -> None:
         """Run the model forward pass and store outputs in the step context."""
         # Forward pass with mixed precision autocast
@@ -524,6 +566,7 @@ class Engine(ABC):
             outputs = self.model(ctx.data)
         ctx.outputs = outputs
 
+    @hook(EngineStage.BACKWARD_STEP)
     def backward_step(self, ctx: TrainStepContext) -> None:
         """Scale loss, advance accumulation state, and run backward."""
         assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
@@ -537,6 +580,7 @@ class Engine(ABC):
         with accumulate_gradients(self.model, sync=ctx.should_sync):
             self.scaler.scale(ctx.loss).backward()
 
+    @hook(EngineStage.OPTIMIZER_STEP)
     def optimizer_step(self, ctx: TrainStepContext) -> None:
         """Apply optimizer, scaler, scheduler, and timer updates at sync steps."""
         if not ctx.should_sync:
@@ -554,6 +598,7 @@ class Engine(ABC):
 
         ctx.optimizer_step_completed = True
 
+    @hook(EngineStage.TRAIN_POST_STEP)
     def train_post_step(self, ctx: TrainStepContext) -> None:
         """Log optimizer-step metrics and save checkpoints."""
         other_logs = {
@@ -572,6 +617,7 @@ class Engine(ABC):
             total_steps=self.total_steps,
         )
 
+    @hook(EngineStage.AFTER_TRAIN)
     def after_train(self) -> None:
         """Finalize training with checkpoint save, evaluation, and cleanup."""
         self.save(force=True and not self.config.dev_mode)
@@ -585,6 +631,7 @@ class Engine(ABC):
      v   3. after_evaluate
     """
 
+    @hook(EngineStage.EVALUATE)
     @torch.no_grad()
     def evaluate(self):
         """Evaluate the model on the evaluation dataset."""

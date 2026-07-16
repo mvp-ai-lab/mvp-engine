@@ -1,0 +1,298 @@
+"""Named Engine hooks and stage wrapping."""
+
+import functools
+import inspect
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
+
+from mvp_engine.utils.log import simple_info
+
+if TYPE_CHECKING:
+    from .engine import Engine
+
+
+_HOOK_STAGE_ATTRIBUTE = "__hook_stage__"
+_HOOK_EVENT_ATTRIBUTE = "__hook_events__"
+_Function = TypeVar("_Function", bound=Callable[..., Any])
+
+
+class EngineStage(StrEnum):
+    """Built-in Engine stage names."""
+
+    PREPARE_PARALLEL = "prepare_parallel"
+    PREPARE_RUNTIME_INFO = "prepare_runtime_info"
+    PREPARE_LOGGER = "prepare_logger"
+    PREPARE_MODEL = "prepare_model"
+    PREPARE_OPTIMIZER = "prepare_optimizer"
+    PREPARE_SCHEDULER = "prepare_scheduler"
+    PREPARE_DATALOADER = "prepare_dataloader"
+    TRAIN = "train"
+    BEFORE_TRAIN = "before_train"
+    DO_TRAIN = "do_train"
+    TRAIN_PRE_STEP = "train_pre_step"
+    TRAIN_EXEC_STEP = "train_exec_step"
+    FORWARD_STEP = "forward_step"
+    BACKWARD_STEP = "backward_step"
+    OPTIMIZER_STEP = "optimizer_step"
+    TRAIN_POST_STEP = "train_post_step"
+    AFTER_TRAIN = "after_train"
+    EVALUATE = "evaluate"
+    SAVE = "save"
+    LOAD = "load"
+
+
+@dataclass
+class HookContext:
+    """Mutable values for one named Hook dispatch."""
+
+    engine: "Engine"
+    name: str
+    args: list[Any]
+    kwargs: dict[str, Any]
+    result: Any = None
+    exception: BaseException | None = None
+
+
+def on(event_name: str) -> Callable[[_Function], _Function]:
+    """Mark a Hook method as a handler for an exact event name."""
+    if not isinstance(event_name, str) or not event_name:
+        raise ValueError("event_name must be a non-empty string.")
+
+    def decorate(function: _Function) -> _Function:
+        event_names = getattr(function, _HOOK_EVENT_ATTRIBUTE, ())
+        if event_name not in event_names:
+            setattr(function, _HOOK_EVENT_ATTRIBUTE, (event_name, *event_names))
+        return function
+
+    return decorate
+
+
+class Hook:
+    """Base class for Engine Hooks."""
+
+    def state_dict(self) -> dict[str, Any]:
+        """Return rank-local persistent state."""
+        return {}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore rank-local persistent state."""
+
+    def dispose(self) -> None:
+        """Release resources owned by this Hook."""
+
+
+class HookManager:
+    """Register, dispatch, and persist Hooks for one Engine."""
+
+    def __init__(self, engine: "Engine") -> None:
+        self.engine = engine
+        self._handlers: dict[
+            str, list[tuple[int, int, Callable[[HookContext], None]]]
+        ] = {}
+        self._hooks: list[Hook] = []
+        self._disposed = False
+
+    def register(self, hook: Hook, *, priority: int = 0) -> None:
+        """Register all decorated methods from one Hook at the given priority."""
+        self._ensure_active()
+        if not isinstance(hook, Hook):
+            raise TypeError("hook must be a Hook instance.")
+        if not isinstance(priority, int):
+            raise TypeError("priority must be an integer.")
+        if any(registered_hook is hook for registered_hook in self._hooks):
+            raise ValueError(f"{hook.__class__.__name__} is already registered.")
+
+        handlers = self._collect_handlers(hook)
+        registration_order = len(self._hooks)
+        handler_lines = "\n".join(
+            f"  - {event_name} → {method_name}"
+            for event_name, method_name, _ in handlers
+        )
+        simple_info(
+            f"✓ Hook registered: {hook.__class__.__name__} (priority={priority})\n"
+            f"{handler_lines}"
+        )
+
+        self._hooks.append(hook)
+        for event_name, _, handler in handlers:
+            registered_handlers = self._handlers.setdefault(event_name, [])
+            registered_handlers.append((priority, registration_order, handler))
+            registered_handlers.sort(key=lambda item: (item[0], item[1]))
+
+    def run(self, event_name: str, *args: Any, **kwargs: Any) -> HookContext:
+        """Run Hooks by ascending priority, preserving registration order for ties."""
+        context = HookContext(
+            engine=self.engine,
+            name=event_name,
+            args=list(args),
+            kwargs=dict(kwargs),
+        )
+        return self._run_context(context)
+
+    def _run_context(self, context: HookContext) -> HookContext:
+        self._ensure_active()
+        registered_handlers = self._handlers.get(context.name, ())
+        for _, _, handler in registered_handlers:
+            handler(context)
+        return context
+
+    def state_dict(self) -> list[dict[str, Any]]:
+        """Return Hook state in registration order."""
+        self._ensure_active()
+        return [hook.state_dict() for hook in self._hooks]
+
+    def load_state_dict(self, state: list[dict[str, Any]]) -> None:
+        """Restore Hook state using registration order."""
+        self._ensure_active()
+        if not isinstance(state, list):
+            raise TypeError("Hook state must be a list.")
+        if len(state) != len(self._hooks):
+            raise ValueError("Hook count does not match the checkpoint.")
+        for hook, hook_state in zip(self._hooks, state, strict=True):
+            hook.load_state_dict(hook_state)
+
+    def dispose(self) -> None:
+        """Dispose each Hook once in reverse first-registration order."""
+        if self._disposed:
+            return
+        self._disposed = True
+
+        first_exception = None
+        for hook in reversed(self._hooks):
+            try:
+                hook.dispose()
+            except BaseException as exc:
+                if first_exception is None:
+                    first_exception = exc
+
+        if first_exception is not None:
+            raise first_exception
+
+    def _ensure_active(self) -> None:
+        if self._disposed:
+            raise RuntimeError("HookManager has been disposed.")
+
+    @staticmethod
+    def _collect_handlers(
+        hook: Hook,
+    ) -> list[tuple[str, str, Callable[[HookContext], None]]]:
+        handlers = []
+        event_methods = {}
+        seen_methods = set()
+
+        for cls in hook.__class__.__mro__:
+            for method_name, function in cls.__dict__.items():
+                if method_name in seen_methods:
+                    continue
+                seen_methods.add(method_name)
+
+                event_names = getattr(function, _HOOK_EVENT_ATTRIBUTE, ())
+                if isinstance(function, (staticmethod, classmethod)):
+                    wrapped_event_names = getattr(
+                        function.__func__, _HOOK_EVENT_ATTRIBUTE, ()
+                    )
+                    event_names = tuple(
+                        dict.fromkeys((*event_names, *wrapped_event_names))
+                    )
+                if not event_names:
+                    continue
+
+                handler = getattr(hook, method_name)
+                if inspect.iscoroutinefunction(handler) or inspect.isasyncgenfunction(
+                    handler
+                ):
+                    raise TypeError(
+                        f"{hook.__class__.__name__}.{method_name} must be synchronous."
+                    )
+                if inspect.isgeneratorfunction(handler):
+                    raise TypeError(
+                        f"{hook.__class__.__name__}.{method_name} must not be a generator."
+                    )
+                try:
+                    inspect.signature(handler).bind(object())
+                except TypeError as exc:
+                    raise TypeError(
+                        f"{hook.__class__.__name__}.{method_name} must accept one HookContext."
+                    ) from exc
+
+                for event_name in event_names:
+                    previous_method = event_methods.get(event_name)
+                    if previous_method is not None:
+                        raise ValueError(
+                            f"{hook.__class__.__name__} defines multiple handlers "
+                            f"for {event_name!r}: {previous_method!r} and {method_name!r}."
+                        )
+                    event_methods[event_name] = method_name
+                    handlers.append((event_name, method_name, handler))
+
+        if not handlers:
+            raise ValueError(
+                f"{hook.__class__.__name__} does not define any @on handlers."
+            )
+        return handlers
+
+
+def hook(name: str | EngineStage) -> Callable[[_Function], _Function]:
+    """Decorate a synchronous Engine method with enter and exit Hook events."""
+    stage_name = name.value if isinstance(name, EngineStage) else name
+
+    def decorate(function: _Function) -> _Function:
+        if getattr(function, _HOOK_STAGE_ATTRIBUTE, None) == stage_name:
+            return function
+
+        @functools.wraps(function)
+        def wrapped(engine: "Engine", *args: Any, **kwargs: Any) -> Any:
+            manager = engine.__dict__.get("hooks")
+            enter_name = f"{stage_name}.enter"
+            exit_name = f"{stage_name}.exit"
+            if manager is None or (
+                enter_name not in manager._handlers
+                and exit_name not in manager._handlers
+            ):
+                return function(engine, *args, **kwargs)
+
+            active_stages = engine.__dict__.setdefault("_active_engine_stages", set())
+            if stage_name in active_stages:
+                return function(engine, *args, **kwargs)
+
+            active_stages.add(stage_name)
+            try:
+                context = HookContext(
+                    engine=engine,
+                    name=enter_name,
+                    args=list(args),
+                    kwargs=dict(kwargs),
+                )
+                manager._run_context(context)
+                try:
+                    context.result = function(engine, *context.args, **context.kwargs)
+                except BaseException as exc:
+                    context.exception = exc
+                    context.name = exit_name
+                    manager._run_context(context)
+                    raise
+
+                context.name = exit_name
+                manager._run_context(context)
+                return context.result
+            finally:
+                active_stages.remove(stage_name)
+
+        setattr(wrapped, _HOOK_STAGE_ATTRIBUTE, stage_name)
+        return cast(_Function, wrapped)
+
+    return decorate
+
+
+def wrap_engine_hook_stages(cls: type["Engine"]) -> None:
+    """Wrap direct synchronous overrides of inherited Engine stages."""
+    for method_name, method in tuple(cls.__dict__.items()):
+        if not inspect.isfunction(method):
+            continue
+        for base in cls.__mro__[1:]:
+            inherited_method = base.__dict__.get(method_name)
+            stage_name = getattr(inherited_method, _HOOK_STAGE_ATTRIBUTE, None)
+            if stage_name is not None:
+                setattr(cls, method_name, hook(stage_name)(method))
+                break
