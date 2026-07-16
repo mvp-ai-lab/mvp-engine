@@ -87,9 +87,7 @@ class HookManager:
 
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self._handlers: dict[
-            str, list[tuple[int, int, Callable[[HookContext], None]]]
-        ] = {}
+        self._handlers: dict[str, list[tuple[int, int, Callable[[HookContext], None]]]] = {}
         self._hooks: list[Hook] = []
         self._disposed = False
 
@@ -105,14 +103,8 @@ class HookManager:
 
         handlers = self._collect_handlers(hook)
         registration_order = len(self._hooks)
-        handler_lines = "\n".join(
-            f"  - {event_name} → {method_name}"
-            for event_name, method_name, _ in handlers
-        )
-        simple_info(
-            f"✓ Hook registered: {hook.__class__.__name__} (priority={priority})\n"
-            f"{handler_lines}"
-        )
+        handler_lines = "\n".join(f"  - {event_name} → {method_name}" for event_name, method_name, _ in handlers)
+        simple_info(f"✓ Hook registered: {hook.__class__.__name__} (priority={priority})\n{handler_lines}")
 
         self._hooks.append(hook)
         for event_name, _, handler in handlers:
@@ -189,32 +181,20 @@ class HookManager:
 
                 event_names = getattr(function, _HOOK_EVENT_ATTRIBUTE, ())
                 if isinstance(function, (staticmethod, classmethod)):
-                    wrapped_event_names = getattr(
-                        function.__func__, _HOOK_EVENT_ATTRIBUTE, ()
-                    )
-                    event_names = tuple(
-                        dict.fromkeys((*event_names, *wrapped_event_names))
-                    )
+                    wrapped_event_names = getattr(function.__func__, _HOOK_EVENT_ATTRIBUTE, ())
+                    event_names = tuple(dict.fromkeys((*event_names, *wrapped_event_names)))
                 if not event_names:
                     continue
 
                 handler = getattr(hook, method_name)
-                if inspect.iscoroutinefunction(handler) or inspect.isasyncgenfunction(
-                    handler
-                ):
-                    raise TypeError(
-                        f"{hook.__class__.__name__}.{method_name} must be synchronous."
-                    )
+                if inspect.iscoroutinefunction(handler) or inspect.isasyncgenfunction(handler):
+                    raise TypeError(f"{hook.__class__.__name__}.{method_name} must be synchronous.")
                 if inspect.isgeneratorfunction(handler):
-                    raise TypeError(
-                        f"{hook.__class__.__name__}.{method_name} must not be a generator."
-                    )
+                    raise TypeError(f"{hook.__class__.__name__}.{method_name} must not be a generator.")
                 try:
                     inspect.signature(handler).bind(object())
                 except TypeError as exc:
-                    raise TypeError(
-                        f"{hook.__class__.__name__}.{method_name} must accept one HookContext."
-                    ) from exc
+                    raise TypeError(f"{hook.__class__.__name__}.{method_name} must accept one HookContext.") from exc
 
                 for event_name in event_names:
                     previous_method = event_methods.get(event_name)
@@ -227,9 +207,7 @@ class HookManager:
                     handlers.append((event_name, method_name, handler))
 
         if not handlers:
-            raise ValueError(
-                f"{hook.__class__.__name__} does not define any @on handlers."
-            )
+            raise ValueError(f"{hook.__class__.__name__} does not define any @on handlers.")
         return handlers
 
 
@@ -246,10 +224,7 @@ def hook(name: str | EngineStage) -> Callable[[_Function], _Function]:
             manager = engine.__dict__.get("hooks")
             enter_name = f"{stage_name}.enter"
             exit_name = f"{stage_name}.exit"
-            if manager is None or (
-                enter_name not in manager._handlers
-                and exit_name not in manager._handlers
-            ):
+            if manager is None or (enter_name not in manager._handlers and exit_name not in manager._handlers):
                 return function(engine, *args, **kwargs)
 
             active_stages = engine.__dict__.setdefault("_active_engine_stages", set())

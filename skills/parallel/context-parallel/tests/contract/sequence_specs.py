@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import ast
 
-from common import apply_recipe_config, cp_sequence_spec_calls, cp_sequence_spec_fields, literal_string
+from common import (
+    apply_recipe_config,
+    cp_sequence_spec_calls,
+    cp_sequence_spec_fields,
+    literal_string,
+)
+
 from mvp_engine.testing.contract import ContractContext, contract_assertion
 
 

@@ -1,6 +1,7 @@
 """Context-parallel mesh/backend config contract assertions."""
 
 from common import apply_recipe_config
+
 from mvp_engine.testing.contract import ContractContext, contract_assertion
 
 

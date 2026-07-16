@@ -11,7 +11,6 @@ import pytest
 
 from mvp_engine.testing.smoke import smoke_assertion
 
-
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 WRITE_ASSERTION_ID = "cp.smoke.runtime_evidence.write"
 

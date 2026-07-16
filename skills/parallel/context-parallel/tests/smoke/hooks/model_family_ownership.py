@@ -16,8 +16,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from common import apply_recipe_config
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 MODEL_FAMILY_FIELDS: tuple[str, ...] = ()
 OPTIONAL_MODEL_FAMILY_FIELDS: tuple[str, ...] = ()

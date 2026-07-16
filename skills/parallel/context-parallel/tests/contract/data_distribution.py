@@ -29,8 +29,8 @@ from __future__ import annotations
 import ast
 
 from common import apply_recipe_config
-from mvp_engine.testing.contract import ContractContext, contract_assertion
 
+from mvp_engine.testing.contract import ContractContext, contract_assertion
 
 DATALOADER_METHOD_NAMES = ("prepare_dataloader",)
 DATALOADER_SINK_NAMES = ("build_dataloader",)

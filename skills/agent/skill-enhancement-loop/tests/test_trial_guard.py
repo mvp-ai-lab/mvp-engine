@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-
 SCRIPT = Path(__file__).parents[1] / "scripts" / "trial_guard.py"
 SPEC = importlib.util.spec_from_file_location("trial_guard", SCRIPT)
 assert SPEC and SPEC.loader
@@ -34,9 +33,7 @@ def contract() -> dict:
         "capability": {"statement": "context parallel", "tags": ["distributed"]},
         "allowed_changes": ["recipes/demo/**"],
         "forbidden_changes": ["mvp_engine/**", "skills/**"],
-        "invariants": [
-            {"id": "runtime_path", "critical": True, "applies_when": ["distributed"], "proof": ["smoke"]}
-        ],
+        "invariants": [{"id": "runtime_path", "critical": True, "applies_when": ["distributed"], "proof": ["smoke"]}],
         "judge": {
             "revision": "judge-1",
             "implementation_digest": digest("judge"),
@@ -74,7 +71,7 @@ def contract() -> dict:
                 "resources": {"mounts": [], "compute": []},
                 "task_constraints": {"mesh": {"context": 2, "shard": 2, "tensor": 1}},
                 "validation_files": {"canonical": [], "recipe_config": None},
-                "conformance_validation": ["{python} -c \"raise SystemExit(0)\""],
+                "conformance_validation": ['{python} -c "raise SystemExit(0)"'],
                 "visible_validation": ["pytest test_smoke.py"],
             },
             {
@@ -484,7 +481,7 @@ def test_conformance_checks_canonical_files_config_and_commands(tmp_path: Path) 
             ],
             "recipe_config": "recipes/demo/tests/skills/cp/recipe_config.py",
         },
-        "conformance_validation": ["{python} -c \"raise SystemExit(0)\""],
+        "conformance_validation": ['{python} -c "raise SystemExit(0)"'],
         "environment": {"PYTHONDONTWRITEBYTECODE": "1"},
         "python": {"executable": sys.executable},
     }

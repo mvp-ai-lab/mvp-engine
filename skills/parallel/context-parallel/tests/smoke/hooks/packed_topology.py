@@ -16,8 +16,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from common import apply_recipe_config, as_int_list
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 PACKED_TOPOLOGY_CLASS_NAMES: tuple[str, ...] = ()
 PACKED_TOPOLOGY_EXTRACTOR = None

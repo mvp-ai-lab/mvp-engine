@@ -6,8 +6,8 @@ import ast
 from pathlib import Path
 
 from common import apply_recipe_config, call_events
-from mvp_engine.testing.contract import ContractContext, contract_assertion
 
+from mvp_engine.testing.contract import ContractContext, contract_assertion
 
 OPTIMIZER_STEP_CALL_NAMES = ("optimizer.step", "scaler.step")
 
@@ -23,9 +23,7 @@ OPTIMIZER_STEP_CALL_NAMES = ("optimizer.step", "scaler.step")
 def assert_optimizer_order_contract(ctx: ContractContext) -> None:
     """Assert optimizer_step orders CP gradient sync correctly."""
     engine_files = ctx.files(*ctx.setting("ENGINE_FILE_GLOBS", ("engine/**/*.py",)))
-    optimizer_step_call_names = tuple(
-        ctx.setting("OPTIMIZER_STEP_CALL_NAMES", OPTIMIZER_STEP_CALL_NAMES)
-    )
+    optimizer_step_call_names = tuple(ctx.setting("OPTIMIZER_STEP_CALL_NAMES", OPTIMIZER_STEP_CALL_NAMES))
     assert optimizer_step_call_names, "OPTIMIZER_STEP_CALL_NAMES must declare the real update call."
     checked = False
     for path in engine_files:
@@ -72,11 +70,7 @@ def _positions(
     calls: list[tuple[tuple[int, int], str]],
     names: tuple[str, ...],
 ) -> list[tuple[int, int]]:
-    return [
-        position
-        for position, call in calls
-        if any(call == name or call.endswith(f".{name}") for name in names)
-    ]
+    return [position for position, call in calls if any(call == name or call.endswith(f".{name}") for name in names)]
 
 
 apply_recipe_config(globals())

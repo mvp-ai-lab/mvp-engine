@@ -324,7 +324,7 @@ def validate_contract(contract: dict[str, Any], case_id: str) -> dict[str, Any]:
         case_allowed = [str(pattern) for pattern in item["allowed_changes"]]
         if not case_allowed or not all(pattern.startswith("recipes/") for pattern in case_allowed):
             raise GuardError(f"case {item_id} allowed_changes must stay under recipes/")
-        if not all(matches_any(pattern.removesuffix('/**'), contract["allowed_changes"]) for pattern in case_allowed):
+        if not all(matches_any(pattern.removesuffix("/**"), contract["allowed_changes"]) for pattern in case_allowed):
             raise GuardError(f"case {item_id} allowed_changes exceed the contract envelope")
         if not recipe.startswith("recipes/") or not matches_any(recipe, case_allowed):
             raise GuardError(f"case {item_id} recipe is outside allowed_changes")
@@ -417,9 +417,7 @@ def validate_contract(contract: dict[str, Any], case_id: str) -> dict[str, Any]:
         for invariant_id in item.get("covers", [])
     }
     unverified_critical = [
-        item["id"]
-        for item in invariant_items
-        if item.get("critical") and item["id"] not in implementation_covered
+        item["id"] for item in invariant_items if item.get("critical") and item["id"] not in implementation_covered
     ]
     if unverified_critical:
         raise GuardError(f"critical invariants lack implementation coverage: {', '.join(unverified_critical)}")
@@ -467,8 +465,7 @@ def validate_contract(contract: dict[str, Any], case_id: str) -> dict[str, Any]:
     expensive_cases = sum(
         item["case_mode"] == "implementation"
         and any(
-            set(invariants[invariant_id]["proof"]) & {"smoke", "parity", "impact"}
-            for invariant_id in item["covers"]
+            set(invariants[invariant_id]["proof"]) & {"smoke", "parity", "impact"} for invariant_id in item["covers"]
         )
         for item in cases
     )
@@ -700,8 +697,7 @@ def prepare(args: argparse.Namespace) -> None:
         "case_id": args.case,
         "target_skill": target_relative,
         "compute_instructions": [
-            {"kind": item, "required": True, "status": "declared"}
-            for item in case["resources"]["compute"]
+            {"kind": item, "required": True, "status": "declared"} for item in case["resources"]["compute"]
         ],
         "task_constraints": case["task_constraints"],
         "validation_files": case["validation_files"],
@@ -736,9 +732,7 @@ def prepare(args: argparse.Namespace) -> None:
     }
     sandbox_handoff = {
         **common_handoff,
-        "linked_resources": [
-            {**item, "workspace_path": item["sandbox_path"]} for item in linked_resources
-        ],
+        "linked_resources": [{**item, "workspace_path": item["sandbox_path"]} for item in linked_resources],
         "isolation": "executor_required",
         "assigned_workspace": "/workspace",
         "artifact_write_dir": "/runner-output",
@@ -1059,14 +1053,10 @@ def capture(args: argparse.Namespace) -> None:
     paths = changed_paths(snapshot, str(manifest["baseline_commit"]))
     if not paths:
         raise GuardError("functional trial produced an empty recipe patch")
-    outside = [
-        path for path in paths if not matches_any(path, [str(item) for item in manifest["allowed_changes"]])
-    ]
+    outside = [path for path in paths if not matches_any(path, [str(item) for item in manifest["allowed_changes"]])]
     if outside:
         raise GuardError(f"out-of-scope changes: {', '.join(outside)}")
-    forbidden = [
-        path for path in paths if matches_any(path, [str(item) for item in manifest["forbidden_changes"]])
-    ]
+    forbidden = [path for path in paths if matches_any(path, [str(item) for item in manifest["forbidden_changes"]])]
     if forbidden:
         raise GuardError(f"forbidden changes: {', '.join(forbidden)}")
     patch = canonical_patch(snapshot, str(manifest["baseline_commit"]), artifact_dir / ".trial-index")

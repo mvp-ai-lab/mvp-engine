@@ -24,8 +24,8 @@ import re
 import shlex
 
 from common import apply_recipe_config
-from mvp_engine.testing.contract import ContractContext, contract_assertion
 
+from mvp_engine.testing.contract import ContractContext, contract_assertion
 
 RUNTIME_RUNNER_GLOBS = (
     "tests/conftest.py",

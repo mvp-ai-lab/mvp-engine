@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-
 TOKEN_SEQUENCE_FIELDS = {
     "input_ids",
     "attention_mask",
@@ -284,11 +283,7 @@ def apply_recipe_config(namespace: dict) -> object | None:
         spec.loader.exec_module(module)
 
     namespace.update(
-        {
-            name: value
-            for name, value in vars(module).items()
-            if name.isupper() and not name.startswith("_")
-        }
+        {name: value for name, value in vars(module).items() if name.isupper() and not name.startswith("_")}
     )
     return module
 

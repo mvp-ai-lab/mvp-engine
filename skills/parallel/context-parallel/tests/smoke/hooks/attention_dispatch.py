@@ -14,8 +14,8 @@ Test metadata:
 from __future__ import annotations
 
 from common import apply_recipe_config
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 CP_ATTENTION_CLASS_NAMES: tuple[str, ...] = ()
 CP_ATTENTION_REQUIRED_KWARGS: tuple[str, ...] = ()

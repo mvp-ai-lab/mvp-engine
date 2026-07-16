@@ -16,8 +16,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from common import apply_recipe_config
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 AUXILIARY_HIDDEN_EXTRACTOR = None
 AUXILIARY_HIDDEN_TARGET_GETTER = None

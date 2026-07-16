@@ -22,10 +22,9 @@ import json
 
 import torch
 import torch.distributed as dist
-
 from common import apply_recipe_config
-from mvp_engine.testing.smoke import smoke_assertion
 
+from mvp_engine.testing.smoke import smoke_assertion
 
 LOGICAL_SAMPLE_EXTRACTOR = None
 

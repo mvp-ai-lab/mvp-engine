@@ -6,16 +6,16 @@ import inspect
 from pathlib import Path
 
 import torch
-
 from common import (
     apply_recipe_config,
     attention_interface_backends,
     attention_mask_interface_backends,
     cp_module_config_names,
 )
+from transformers.masking_utils import AttentionMaskInterface
+
 from mvp_engine.distributed import cp as cp_runtime
 from mvp_engine.testing.contract import ContractContext, contract_assertion
-from transformers.masking_utils import AttentionMaskInterface
 
 
 @contract_assertion(

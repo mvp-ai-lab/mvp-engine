@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-
 TESTS_ROOT = Path(__file__).resolve().parents[1]
 PROBE_ID = "cp.parity.parity_probe"
 
