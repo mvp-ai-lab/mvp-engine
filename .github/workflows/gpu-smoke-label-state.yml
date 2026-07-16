@@ -2,7 +2,7 @@ name: GPU Smoke Label State
 
 on:
   pull_request_target:
-    types: [synchronize]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_run:
     workflows: ["Blocking CI"]
     types: [completed]
@@ -27,6 +27,7 @@ jobs:
           permission-actions: read
           permission-contents: read
           permission-issues: write
+          permission-members: read
           permission-pull-requests: write
 
       - name: Update labels for current PR head
@@ -73,10 +74,59 @@ jobs:
             }
 
             if (context.eventName === "pull_request_target") {
-              const pullNumber = context.payload.pull_request.number;
+              const pullRequest = context.payload.pull_request;
+              const pullNumber = pullRequest.number;
+              if (context.payload.action === "labeled") {
+                if (context.payload.label?.name !== requestLabel) return;
+                await removeLabel(pullNumber, passedLabel);
+                core.info(`Cleared stale GPU smoke success for PR #${pullNumber} after a new request.`);
+                return;
+              }
+
               await removeLabel(pullNumber, requestLabel);
               await removeLabel(pullNumber, passedLabel);
-              core.info(`Cleared GPU smoke labels for PR #${pullNumber} after a new commit.`);
+              const files = await github.paginate(github.rest.pulls.listFiles, {
+                owner,
+                repo,
+                pull_number: pullNumber,
+                per_page: 100,
+              });
+              const changedCoreFiles = [...new Set(files
+                .flatMap((file) => [file.filename, file.previous_filename].filter(Boolean))
+                .filter((filename) => filename.startsWith("mvp_engine/")))];
+              if (changedCoreFiles.length === 0) {
+                core.info(`PR #${pullNumber} has no mvp_engine changes; GPU smoke was not requested.`);
+                return;
+              }
+
+              let activeMember = false;
+              try {
+                const { data: membership } = await github.rest.orgs.getMembershipForUser({
+                  org: owner,
+                  username: pullRequest.user.login,
+                });
+                activeMember = membership.state === "active";
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+              if (!activeMember) {
+                core.info(
+                  `PR #${pullNumber} changes mvp_engine but @${pullRequest.user.login} `
+                    + `is not an active ${owner} member; waiting for a trusted GPU smoke request.`,
+                );
+                return;
+              }
+
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: pullNumber,
+                labels: [requestLabel],
+              });
+              core.info(
+                `Automatically requested GPU smoke for internal PR #${pullNumber}: `
+                  + changedCoreFiles.join(", "),
+              );
               return;
             }
 

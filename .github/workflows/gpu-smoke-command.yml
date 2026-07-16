@@ -25,6 +25,7 @@ jobs:
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
           permission-issues: write
           permission-members: read
+          permission-pull-requests: write
 
       - name: Authorize GPU smoke request
         id: authorize
@@ -71,6 +72,21 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const issueNumber = context.payload.issue.number;
+            async function removeLabel(name) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  name,
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+
+            await removeLabel("gpu-smoke");
+            await removeLabel("smoke-passed");
             await github.rest.issues.addLabels({
               owner,
               repo,

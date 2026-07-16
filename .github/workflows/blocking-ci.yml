@@ -12,12 +12,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: blocking-ci-${{ github.event.pull_request.number || github.ref }}
+  group: blocking-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-smoke' && github.run_id || 'active' }}
   cancel-in-progress: true
 
 jobs:
   lint:
     name: Pre-commit
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'gpu-smoke'
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 20
     permissions:
@@ -40,7 +41,9 @@ jobs:
   ai-auto-approve:
     name: AI Auto Approve
     needs: lint
-    if: always() && !cancelled() && github.event_name == 'pull_request'
+    if: >-
+      always() && !cancelled() && github.event_name == 'pull_request'
+      && (github.event.action != 'labeled' || github.event.label.name == 'gpu-smoke')
     uses: ./.github/workflows/ai-auto-approve.yml
     with:
       gate_name: Pre-commit
@@ -56,7 +59,10 @@ jobs:
   detect-gpu-smoke:
     name: Detect GPU Smoke
     needs: ai-auto-approve
-    if: always() && !cancelled()
+    if: >-
+      always() && !cancelled()
+      && (github.event_name != 'pull_request' || github.event.action != 'labeled'
+      || github.event.label.name == 'gpu-smoke')
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
     permissions:
@@ -98,15 +104,15 @@ jobs:
             const changedCoreFiles = [...new Set(files
               .flatMap((file) => [file.filename, file.previous_filename].filter(Boolean))
               .filter((filename) => filename.startsWith("mvp_engine/")))];
-            const allowedPermissions = new Set(["admin", "maintain", "write"]);
-            async function hasWriteAccess(username) {
+            const allowedLabelPermissions = new Set(["admin", "maintain", "write", "triage"]);
+            async function canApplyLabel(username) {
               try {
                 const { data: permission } = await github.rest.repos.getCollaboratorPermissionLevel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   username,
                 });
-                return allowedPermissions.has(permission.permission);
+                return allowedLabelPermissions.has(permission.permission);
               } catch (error) {
                 if (error.status === 404) return false;
                 throw error;
@@ -126,10 +132,8 @@ jobs:
               if (sentByTrustedApp) {
                 authorized = true;
               } else {
-                authorized = await hasWriteAccess(senderLogin);
+                authorized = await canApplyLabel(senderLogin);
               }
-            } else if (hasCoreChanges) {
-              authorized = await hasWriteAccess(pr.user.login);
             }
             const required = smokeRequested || hasCoreChanges;
             const enabled = String(process.env.GPU_SMOKE_ENABLED || "").toLowerCase() === "true";
@@ -139,12 +143,12 @@ jobs:
             if (!required) {
               status = "skipped";
               reason = "no mvp_engine changes and no gpu-smoke request";
+            } else if (hasCoreChanges && !smokeRequested) {
+              status = "awaiting_label";
+              reason = "mvp_engine changes require the gpu-smoke label; active MVP AI Lab members are labeled automatically";
             } else if (!authorized) {
               status = "blocked";
-              reason = smokeRequested
-                ? `GPU smoke request from @${senderLogin} is not authorized; write access is required`
-                : "PR author without write access must request GPU smoke with "
-                  + "`@mvp-triage gpu smoke`, `@mvp-triage gpu-smoke`, or label `gpu-smoke`";
+              reason = `GPU smoke label from @${senderLogin} is not authorized; triage or write access is required`;
             } else if (!enabled) {
               status = "not_configured";
               reason = "GPU smoke runner interface is disabled; set repo variable GPU_SMOKE_ENABLED=true after runner setup";
@@ -152,8 +156,6 @@ jobs:
               reason = "GPU smoke was requested by label.";
             } else if (smokeRequested) {
               reason = "GPU smoke is required for mvp_engine changes and was requested by label.";
-            } else if (hasCoreChanges) {
-              reason = "GPU smoke is required for mvp_engine changes.";
             }
 
             core.setOutput("status", status);
@@ -364,7 +366,10 @@ jobs:
   ci-required:
     name: CI Required
     needs: [lint, ai-auto-approve, detect-gpu-smoke, gpu-smoke, verify-gpu-smoke]
-    if: always() && !cancelled()
+    if: >-
+      always() && !cancelled()
+      && (github.event_name != 'pull_request' || github.event.action != 'labeled'
+      || github.event.label.name == 'gpu-smoke')
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
     permissions:
@@ -403,11 +408,10 @@ jobs:
           app-id: ${{ secrets.AI_REVIEW_APP_ID }}
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
           permission-issues: write
-          permission-pull-requests: read
+          permission-pull-requests: write
 
-      - name: Comment experiment results
-        if: github.event_name == 'pull_request' && steps.triage-app.outputs.available == 'true'
-        continue-on-error: true
+      - name: Comment CI Required summary
+        if: always() && github.event_name == 'pull_request' && steps.triage-app.outputs.available == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
@@ -424,6 +428,25 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const pullRequest = context.payload.pull_request;
+            const { data: currentPullRequest } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullRequest.number,
+            });
+            if (currentPullRequest.state !== "open" || currentPullRequest.head.sha !== pullRequest.head.sha) {
+              core.info(
+                `Skipped stale experiment result for PR #${pullRequest.number} at ${pullRequest.head.sha}.`,
+              );
+              return;
+            }
+            const mentionTargets = [
+              `@${currentPullRequest.user.login}`,
+              ...(currentPullRequest.requested_reviewers || []).map((reviewer) => `@${reviewer.login}`),
+              ...(currentPullRequest.requested_teams || []).map((team) => `@${owner}/${team.slug}`),
+            ].filter(Boolean);
+            const mentionLine = [...new Map(
+              mentionTargets.map((mention) => [mention.toLowerCase(), mention]),
+            ).values()].join(" ");
             const rows = [
               ["Pre-commit", process.env.LINT_RESULT],
               ["AI Auto Approve", process.env.AI_AUTO_APPROVE_RESULT],
@@ -435,6 +458,15 @@ jobs:
               ],
               ["GPU Smoke Artifact Verification", process.env.GPU_SMOKE_VERIFY_RESULT],
             ];
+            const aiPassed = ["success", "skipped"].includes(process.env.AI_AUTO_APPROVE_RESULT);
+            const lintPassed = process.env.LINT_RESULT === "success";
+            const gpuPassed = process.env.GPU_SMOKE_STATUS === "skipped"
+              || (
+                process.env.GPU_SMOKE_STATUS === "pending"
+                && process.env.GPU_SMOKE_JOB_RESULT === "success"
+                && process.env.GPU_SMOKE_VERIFY_RESULT === "success"
+              );
+            const overallConclusion = aiPassed && lintPassed && gpuPassed ? "PASS" : "FAIL";
             const artifactIsTrusted = process.env.GPU_SMOKE_STATUS !== "pending"
               || process.env.GPU_SMOKE_VERIFY_RESULT === "success";
             const gpuSmokeDetail = artifactIsTrusted && fs.existsSync("ci-results/gpu-smoke.md")
@@ -442,9 +474,12 @@ jobs:
               : `## GPU Smoke\n\n- Status: \`${process.env.GPU_SMOKE_STATUS || "unknown"}\`\n- Reason: ${process.env.GPU_SMOKE_REASON || "n/a"}`;
             const body = [
               marker,
-              "## Experiment Results",
+              mentionLine,
+              "",
+              "## CI Required Summary",
               "",
               `Reviewed commit: \`${pullRequest.head.sha}\``,
+              `Overall conclusion: **${overallConclusion}**`,
               "",
               "| Check | Result |",
               "| --- | --- |",
@@ -459,17 +494,6 @@ jobs:
               issue_number: pullRequest.number,
               per_page: 100,
             });
-            const { data: currentPullRequest } = await github.rest.pulls.get({
-              owner,
-              repo,
-              pull_number: pullRequest.number,
-            });
-            if (currentPullRequest.state !== "open" || currentPullRequest.head.sha !== pullRequest.head.sha) {
-              core.info(
-                `Skipped stale experiment result for PR #${pullRequest.number} at ${pullRequest.head.sha}.`,
-              );
-              return;
-            }
             const existing = comments.find((comment) => (comment.body || "").includes(marker));
             if (existing) {
               await github.rest.issues.updateComment({
@@ -488,6 +512,7 @@ jobs:
             });
 
       - name: Check required jobs
+        if: always()
         env:
           AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
           GPU_SMOKE_JOB_RESULT: ${{ needs.gpu-smoke.result }}
@@ -521,7 +546,7 @@ jobs:
               check_job "GPU Smoke" "$GPU_SMOKE_JOB_RESULT" "false"
               check_job "GPU Smoke Artifact Verification" "$GPU_SMOKE_VERIFY_RESULT" "false"
               ;;
-            blocked|not_configured)
+            awaiting_label|blocked|not_configured)
               echo "GPU Smoke: $GPU_SMOKE_STATUS"
               failed=1
               ;;
