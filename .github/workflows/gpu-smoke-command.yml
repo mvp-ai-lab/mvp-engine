@@ -93,19 +93,3 @@ jobs:
               issue_number: issueNumber,
               labels: ["gpu-smoke"],
             });
-
-      - name: Confirm GPU smoke request
-        if: steps.authorize.outputs.authorized == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
-          script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const issueNumber = context.payload.issue.number;
-            await github.rest.issues.createComment({
-              owner,
-              repo,
-              issue_number: issueNumber,
-              body: "GPU smoke requested. The `gpu-smoke` label will trigger Blocking CI.",
-            });
