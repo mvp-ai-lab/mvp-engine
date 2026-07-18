@@ -64,7 +64,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           CODEX_LB_API_KEY: ${{ secrets.CODEX_LB_API_KEY }}
-          CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai/backend-api/codex' }}
+          CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai' }}
           CODEX_LB_MODEL: ${{ vars.CODEX_LB_MODEL || 'gpt-5.5' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
           AI_REVIEW_MAX_DIFF_LINES: ${{ vars.AI_REVIEW_MAX_DIFF_LINES || '150' }}
@@ -104,6 +104,7 @@ jobs:
               Math.max(30, Number.parseInt(process.env.AI_REVIEW_TIMEOUT_SECONDS || "180", 10) || 180),
             );
             const codexApiKey = process.env.CODEX_LB_API_KEY || "";
+            const codexLbBaseUrl = process.env.CODEX_LB_BASE_URL || "";
 
             function normalizePath(filename) {
               return filename.replace(/\\/g, "/");
@@ -262,6 +263,15 @@ jobs:
             function extractResponseText(data) {
               if (typeof data === "string") return data;
               if (data?.response) return extractResponseText(data.response);
+              const messageContent = data?.choices?.[0]?.message?.content;
+              if (typeof messageContent === "string") return messageContent;
+              if (Array.isArray(messageContent)) {
+                return messageContent.map((content) => {
+                  if (typeof content === "string") return content;
+                  if (typeof content?.text === "string") return content.text;
+                  return "";
+                }).join("\n").trim();
+              }
               if (typeof data.output_text === "string") return data.output_text;
               const parts = [];
               for (const item of data.output || []) {
@@ -491,6 +501,14 @@ jobs:
                   review_status: "unavailable",
                 };
               }
+              if (!codexLbBaseUrl) {
+                return {
+                  ...fallback,
+                  blockers: ["CODEX_LB_BASE_URL is not configured."],
+                  summary: "AI review could not run because the Codex LB base URL is not configured.",
+                  review_status: "unavailable",
+                };
+              }
 
               let includedPatchLines = 0;
               const diffEntries = files.map((file) => {
@@ -569,7 +587,7 @@ jobs:
               let responseBody;
               try {
                 aiResponse = await fetch(
-                  `${process.env.CODEX_LB_BASE_URL.replace(/\/$/, "")}/responses`,
+                  `${codexLbBaseUrl.replace(/\/$/, "")}/v1/chat/completions`,
                   {
                     method: "POST",
                     headers: {
@@ -580,7 +598,7 @@ jobs:
                     body: JSON.stringify({
                       model: process.env.CODEX_LB_MODEL,
                       service_tier: "fast",
-                      input: [
+                      messages: [
                         {
                           role: "system",
                           content: systemPrompt,
@@ -590,6 +608,7 @@ jobs:
                           content: reviewPayload,
                         },
                       ],
+                      stream: false,
                     }),
                   },
                 );
