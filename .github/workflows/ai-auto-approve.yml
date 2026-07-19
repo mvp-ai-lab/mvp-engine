@@ -64,7 +64,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
-          AI_REVIEW_API_URL: https://model-api.mvp-lab.ai/v1/chat/completions
+          AI_REVIEW_API_URL: ${{ vars.AI_REVIEW_API_URL }}
           AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gpt-5.6-sol' }}
           AI_REVIEW_REASONING_EFFORT: ${{ vars.AI_REVIEW_REASONING_EFFORT || 'xhigh' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
