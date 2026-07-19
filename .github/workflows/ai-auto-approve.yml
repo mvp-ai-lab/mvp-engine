@@ -63,9 +63,10 @@ jobs:
         if: steps.ai-review-app.outputs.available == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
-          CODEX_LB_API_KEY: ${{ secrets.CODEX_LB_API_KEY }}
-          CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai' }}
-          CODEX_LB_MODEL: ${{ vars.CODEX_LB_MODEL || 'gpt-5.5' }}
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+          AI_REVIEW_API_URL: https://model-api.mvp-lab.ai/v1/chat/completions
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gpt-5.6-sol' }}
+          AI_REVIEW_REASONING_EFFORT: ${{ vars.AI_REVIEW_REASONING_EFFORT || 'xhigh' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
           AI_REVIEW_MAX_DIFF_LINES: ${{ vars.AI_REVIEW_MAX_DIFF_LINES || '150' }}
           AI_REVIEW_TIMEOUT_SECONDS: ${{ vars.AI_REVIEW_TIMEOUT_SECONDS || '180' }}
@@ -103,8 +104,10 @@ jobs:
               540,
               Math.max(30, Number.parseInt(process.env.AI_REVIEW_TIMEOUT_SECONDS || "180", 10) || 180),
             );
-            const codexApiKey = process.env.CODEX_LB_API_KEY || "";
-            const codexLbBaseUrl = process.env.CODEX_LB_BASE_URL || "";
+            const triageApiKey = process.env.TRIAGE_API_KEY || "";
+            const aiReviewApiUrl = process.env.AI_REVIEW_API_URL || "";
+            const aiReviewModel = process.env.AI_REVIEW_MODEL || "";
+            const aiReviewReasoningEffort = process.env.AI_REVIEW_REASONING_EFFORT || "";
 
             function normalizePath(filename) {
               return filename.replace(/\\/g, "/");
@@ -493,19 +496,19 @@ jobs:
                 review_sequence: [],
                 review_status: "unavailable",
               };
-              if (!codexApiKey) {
+              if (!triageApiKey) {
                 return {
                   ...fallback,
-                  blockers: ["CODEX_LB_API_KEY is not configured."],
-                  summary: "AI review could not run because CODEX_LB_API_KEY is not configured.",
+                  blockers: ["TRIAGE_API_KEY is not configured."],
+                  summary: "AI review could not run because TRIAGE_API_KEY is not configured.",
                   review_status: "unavailable",
                 };
               }
-              if (!codexLbBaseUrl) {
+              if (!aiReviewApiUrl || !aiReviewModel || !aiReviewReasoningEffort) {
                 return {
                   ...fallback,
-                  blockers: ["CODEX_LB_BASE_URL is not configured."],
-                  summary: "AI review could not run because the Codex LB base URL is not configured.",
+                  blockers: ["AI review API URL, model, or reasoning effort is not configured."],
+                  summary: "AI review could not run because its endpoint configuration is incomplete.",
                   review_status: "unavailable",
                 };
               }
@@ -579,7 +582,7 @@ jobs:
 
               const requestStartedAt = Date.now();
               core.info(
-                `Starting Codex LB review: model=${process.env.CODEX_LB_MODEL}, `
+                `Starting AI review: model=${aiReviewModel}, reasoning_effort=${aiReviewReasoningEffort}, `
                   + `files=${files.length}/${files.length}, patch_lines=${includedPatchLines}, `
                   + `diff_unavailable=${diffContentUnavailable}, timeout_seconds=${aiTimeoutSeconds}.`,
               );
@@ -587,17 +590,17 @@ jobs:
               let responseBody;
               try {
                 aiResponse = await fetch(
-                  `${codexLbBaseUrl.replace(/\/$/, "")}/v1/chat/completions`,
+                  aiReviewApiUrl,
                   {
                     method: "POST",
                     headers: {
-                      "Authorization": `Bearer ${codexApiKey}`,
+                      "Authorization": `Bearer ${triageApiKey}`,
                       "Content-Type": "application/json",
                     },
                     signal: AbortSignal.timeout(aiTimeoutSeconds * 1000),
                     body: JSON.stringify({
-                      model: process.env.CODEX_LB_MODEL,
-                      service_tier: "fast",
+                      model: aiReviewModel,
+                      reasoning_effort: aiReviewReasoningEffort,
                       messages: [
                         {
                           role: "system",
@@ -608,7 +611,6 @@ jobs:
                           content: reviewPayload,
                         },
                       ],
-                      stream: false,
                     }),
                   },
                 );
@@ -618,22 +620,22 @@ jobs:
                 const reason = timedOut
                   ? `timed out after ${aiTimeoutSeconds} seconds`
                   : `failed before receiving a complete response (${error?.name || "Error"})`;
-                core.warning(`Codex LB review ${reason}.`);
+                core.warning(`AI review request ${reason}.`);
                 return {
                   ...fallback,
-                  blockers: [`Codex LB review ${reason}.`],
+                  blockers: [`AI review request ${reason}.`],
                   summary: "AI review was unavailable; this PR was not auto-approved.",
                   review_status: timedOut ? "timeout" : "request_failed",
                 };
               }
               core.info(
-                `Codex LB review completed with HTTP ${aiResponse.status} in `
+                `AI review completed with HTTP ${aiResponse.status} in `
                   + `${Date.now() - requestStartedAt} ms.`,
               );
               if (!aiResponse.ok) {
                 return {
                   ...fallback,
-                  blockers: [`Codex LB request failed with HTTP ${aiResponse.status}.`],
+                  blockers: [`AI review request failed with HTTP ${aiResponse.status}.`],
                   summary: "AI review was unavailable; this PR was not auto-approved.",
                   review_status: "request_failed",
                 };
