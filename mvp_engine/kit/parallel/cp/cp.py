@@ -10,8 +10,8 @@ import torch
 import torch.distributed.nn.functional as dist_nn
 import torch.nn.functional as F
 
-from mvp_engine.distributed import ParallelMesh
-from mvp_engine.distributed.cp import SeqAllToAll4D
+from mvp_engine.distributed.core.mesh import ParallelMesh
+from mvp_engine.distributed.cp.collectives import SeqAllToAll4D
 
 
 @dataclass(frozen=True)
