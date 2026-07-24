@@ -112,7 +112,7 @@ class BaseOptimConfig(BaseModel):
     lr: float = 1e-3
     weight_decay: float = 0.05
     gradient_accumulation_steps: int = Field(1, ge=1)
-    mixed_precision: Literal["fp32", "fp16", "bf16"] = "bf16"
+    mixed_precision: Literal["fp32", "bf16"] = "bf16"
     warmup_ratio: float = Field(0.1, ge=0.0, le=1.0)
     clip_grad_norm: Optional[float] = 5.0
 
