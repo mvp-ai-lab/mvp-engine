@@ -11,7 +11,7 @@ import time
 from abc import ABC, abstractmethod
 from os import PathLike
 from pathlib import Path
-from typing import Any, ClassVar, Type, Union
+from typing import Any, ClassVar, Literal, Type, Union
 
 import torch
 from accelerate.utils import set_seed
@@ -563,19 +563,77 @@ class Engine(ABC):
             outputs = self.model(ctx.data)
         ctx.outputs = outputs
 
-    @hook(EngineStage.BACKWARD_STEP)
-    def backward_step(self, ctx: MicrobatchContext) -> None:
-        """Run backward; DP/CP/TP communication is owned by the outer scope."""
+    def loss_step(self, ctx: MicrobatchContext) -> tuple[torch.Tensor, float | int | torch.Tensor]:
+        """Return the loss objective for one micro-batch.
+
+        The objective is a ``(numerator, weight)`` pair expressing a contribution
+        to the window's ratio-of-sums objective ``Σ numerator / Σ weight``:
+
+        - ``numerator``: scalar ``torch.Tensor`` connected to the autograd graph.
+        - ``weight``: detached, finite, non-negative scalar (int/float/tensor).
+
+        The base engine uses the equal-weight mean path, so the default
+        implementation returns ``(outputs["loss"], 1)`` and requires
+        ``plan.dp.gradient_reduction="mean"``. Subclasses that need
+        token/sample-weighted SUM loss should override this method together with
+        the backward/optimizer steps (e.g., future LLM/MLLM engines).
+
+        Args:
+            ctx: Micro-batch context populated by ``forward_step``.
+
+        Returns:
+            A ``(numerator, weight)`` pair; the default weight is ``1``.
+
+        Raises:
+            AssertionError: If ``ctx.outputs`` is missing or has no ``"loss"`` key.
+        """
         assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
         assert "loss" in ctx.outputs, "The model output must contain 'loss' key."
+        return ctx.outputs["loss"], 1
+
+    @hook(EngineStage.BACKWARD_STEP)
+    def backward_step(self, ctx: MicrobatchContext) -> None:
+        """Run backward for one micro-batch under the mean loss path.
+
+        Retrieves ``(numerator, weight)`` from ``loss_step`` and runs
+        ``backward(numerator / window_size)``. Requires ``weight == 1`` so that
+        averaging over the accumulation window is the only normalization; DP,
+        CP, and TP gradient communication are owned by ``grad_accumulation_scope``.
+
+        Example:
+            A future SUM-based engine (e.g., LLM/MLLM engine) overrides this
+            method to call ``ctx.loss = numerator; ctx.loss.backward()`` and
+            records ``weight`` for a deferred window-end gradient scale.
+
+        Args:
+            ctx: Micro-batch context populated by ``forward_step``.
+
+        Raises:
+            AssertionError: If ``ctx.outputs`` is missing the ``"logs"`` key.
+            ValueError: If ``numerator`` is not a scalar tensor or ``weight``
+                is not ``1`` (use a dedicated SUM engine for weighted loss).
+        """
+        assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
         assert "logs" in ctx.outputs, "The model output must contain 'logs' key."
 
-        ctx.loss = ctx.outputs["loss"] / ctx.window_size
+        numerator, _ = self.loss_step(ctx)
+        if not isinstance(numerator, torch.Tensor) or numerator.ndim != 0:
+            raise ValueError("loss_step numerator must be a scalar tensor.")
+
+        ctx.loss = numerator / ctx.window_size
         ctx.loss.backward()
 
     @hook(EngineStage.OPTIMIZER_STEP)
     def optimizer_step(self, ctx: MicrobatchContext) -> None:
-        """Clip, step optimizer/scheduler, and zero grads at window end."""
+        """Apply optimizer, scheduler, and zero-grad updates at window end.
+
+        Runs optional gradient clipping, then ``optimizer.step``,
+        ``scheduler.step``, and ``optimizer.zero_grad``. The mean loss path
+        applies no deferred gradient scale.
+
+        Args:
+            ctx: Micro-batch context whose window just completed.
+        """
         max_grad_norm = self.config.optim.clip_grad_norm
         if max_grad_norm is not None:
             clip_grad_norm_(self.model, max_grad_norm)
