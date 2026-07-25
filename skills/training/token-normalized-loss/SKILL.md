@@ -60,21 +60,27 @@ chunked causal-LM patch.
 
 ### 3. Accumulate And Backward
 
-In `backward_step()`:
+Override `backward_step()` (token SUM path is not the base equal-weight
+`loss_step` mean path). On **every** micro-batch:
 
-- read the accumulation boundary from `ctx.is_step_end`;
 - compute `local_micro_loss_sum = outputs["loss"].sum()`;
 - read `effective_tokens` and `total_tokens` from the batch;
-- call `accumulate_microbatch(...)`;
+- call `accumulate_microbatch(..., backward_divisor=...)`;
 - backward the returned provisional loss.
+
+Do not gate accumulation on `ctx.is_step_end`. Base `train_exec_step` already
+wraps forward+backward in `grad_accumulation_scope`; do not re-wrap with the
+removed `mvp_engine.utils.training.accumulate_gradients`.
 
 ### 4. Reduce And Rescale
 
-At the loop-owned optimizer-step boundary:
+At the loop-owned optimizer-step boundary (`optimizer_step`, when
+`ctx.is_step_end`):
 
 ```python
 stats = self.token_loss_kit.reduce_window()
-self.scaler.unscale_(self.optimizer)
+# Optional: only if the recipe owns a GradientScaler (no-op for bf16/fp32).
+# Base Engine no longer provides self.scaler; optim.mixed_precision is bf16|fp32.
 self.token_loss_kit.rescale_grads(self.model.parameters(), stats)
 ```
 
@@ -91,7 +97,8 @@ Then clip, step optimizer/scheduler, log reduced stats, and call `reset()`.
   packing;
 - all microbatches in one accumulation window use the same backward divisor;
 - `reduce_window()` happens once per synchronized optimizer step;
-- `rescale_grads()` runs after unscale and before clipping/optimizer step;
+- `rescale_grads()` runs before clipping/optimizer step (and after any AMP
+  unscale if a recipe-owned scaler is present);
 - logs use `TokenLossStats.global_*` values.
 
 ### Hard Validation

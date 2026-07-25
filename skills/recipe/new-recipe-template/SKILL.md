@@ -112,12 +112,18 @@ Review the scaffold without running tests:
 
 ### Hard Validation
 
-If recipe-local tests exist, optionally copy and adapt `references/asserts.py`
-into:
+If recipe-local tests exist, optionally split and adapt `references/asserts.py`
+into the structure loader layout:
 
 ```text
-recipes/<recipe>/tests/skills/new-recipe-template/asserts.py
+recipes/<recipe>/tests/skills/new-recipe-template/structure/file.py
+recipes/<recipe>/tests/skills/new-recipe-template/structure/config.py
+recipes/<recipe>/tests/skills/new-recipe-template/structure/engine.py
 ```
+
+Put `test_file_structure`, `test_config_structure`, and `test_engine_structure`
+in the matching section file. The structure runner only loads
+`tests/skills/<skill-id>/structure/{file,config,engine}.py`.
 
 Run:
 
@@ -141,4 +147,4 @@ implemented.
 ## Read On Demand
 
 - `references/scaffold_rules.md`: standard file contents and scaffold choices.
-- `references/example.md`: sample prompt flow and expected tree.
+- `references/asserts.py`: optional structure assertion helpers.

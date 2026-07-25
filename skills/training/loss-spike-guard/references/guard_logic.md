@@ -35,8 +35,11 @@ Inputs:
 
 Rules:
 
-- stack `[loss_sum, token_count]` as float64 on the target device;
-- when distributed is initialized, all-reduce the pair with `SUM`;
+- reduce local `loss_sum` as float32 and `token_count` as int64 (separate
+  tensors; HCCL does not support float64 stacked pairs);
+- when distributed is initialized and the stats group size is > 1, all-reduce
+  both tensors with `SUM` on the kit stats group (defaults from
+  `TokenNormedLossKit` / non-`tensor` mesh dims);
 - return `False` when global token count is zero;
 - compare `global_loss_sum / global_token_count` through the scalar guard;
 - include global token count in skip diagnostics.

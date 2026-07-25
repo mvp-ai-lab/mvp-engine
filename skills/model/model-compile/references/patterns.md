@@ -17,7 +17,7 @@ if self.config.model.compile.enabled:
 ```
 
 Place this after model loading, recipe-local patches, checkpointing hooks, and
-freeze policy, but before distributed wrapping.
+freeze policy, but before `parallelize_model(...)`.
 
 ## Submodule Compile
 
@@ -53,8 +53,8 @@ Use graph breaks sparingly and document why the eager section is necessary.
 
 ## Placement Rules
 
-- Compile before FSDP, DDP, tensor parallel, or recipe `parallelize_model(...)`
-  unless the recipe has a documented reason to do otherwise.
+- Compile before `parallelize_model(...)` unless the recipe has a documented
+  reason to do otherwise.
 - Do not change checkpoint keys, parameter names, or public model outputs for
   compile.
 - Keep compile controlled by config so smoke tests can force it on or off.

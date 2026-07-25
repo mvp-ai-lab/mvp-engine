@@ -71,6 +71,7 @@ fields, loading paths, or parity tests.
 Connect the migrated model to the recipe:
 
 - add a recipe-local builder that instantiates the migrated config/model;
+- wire it in `prepare_model`;
 - keep checkpoint loading explicit and strict where possible;
 - keep tokenizer/processor integration outside the model unless the source model
   owns it;

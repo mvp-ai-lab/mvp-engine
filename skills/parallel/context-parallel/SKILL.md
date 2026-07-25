@@ -1,9 +1,10 @@
 ---
 name: context-parallel
 description: Add, review, update, and validate recipe-local context-parallel
-  training using mvp-engine's context mesh, Ulysses attention, CPKit sequence
-  specs, model-family CP helpers, explicit CP gradient synchronization, and the
-  bundled context-parallel test catalog.
+  training using mvp-engine's context mesh, ParallelPlanProvider CP plans,
+  Ulysses attention, CPKit sequence specs, model-family CP helpers,
+  plan-owned CP/TP gradient SUM via grad_accumulation_scope, and the bundled
+  context-parallel test catalog.
 ---
 
 # Context Parallel
@@ -56,7 +57,8 @@ Identify these before editing:
   `cu_seq_lens*` are built;
 - how dataloader distribution excludes context ranks and how a smoke hook can
   identify one logical sample before CP slicing;
-- optimizer-step order: unscale, token/global rescale, CP sync, clip, step;
+- train path: `grad_accumulation_scope` owns CP/TP SUM on window close; then
+  optional unscale/rescale, clip, step;
 - available runtime validation resources and invocation-scoped model/data
   paths; never copy user, checkout, cache, dataset, or run-specific paths into
   recipe tests.
@@ -158,41 +160,57 @@ parallel:
     cp:
       implementation: ulysses
       attn_implementation: flash_attention_2
-      grad_sync: true
-      grad_reduce_dtype: float32
 ```
 
 Rules:
 
-- `context > 1` activates CP.
+- `context > 1` activates the context mesh role; `parallelize_model` still needs
+  `context_parallel.enabled=true` in the plan config and a non-empty `CPPlan`.
 - `shard > 1` is required because pure model parallelism is rejected.
 - `tp.builtin_sequence_parallel=true` is not compatible with active CP.
 - Context ranks must receive the same logical samples.
 - Dataloader sharding and global batch accounting must exclude `context` and
   `tensor`.
-- For BF16/FP16 training, prefer `cp.grad_reduce_dtype: float32`.
+- Recipe `prepare_model` must return the bound pair from
+  `parallelize_model(model, mesh, config, provider)` as `(model, ParallelPlan)`.
+- Plan config keys for the call are `data_parallel`, optional `tensor_parallel`,
+  and `context_parallel` with `{enabled, implementation, attn_implementation}`.
+  Map recipe YAML mesh and `backend_kwargs.cp` into that plan config.
+- CP parameter-gradient SUM is declared on `CPPlanSpec.parameter_grad_sums` and
+  executed by `grad_accumulation_scope` → `reduce_cp_tp_parameter_grads`.
 
-### 4. Bind Attention Metadata
+### 4. Bind Attention Via Plan Provider
 
-Bind CP metadata on the top-level model class that training instantiates:
+Implement `ParallelPlanProvider.build_cp_plan_spec(model) -> CPPlanSpec`. Select
+attention modules with `ModuleRuleSpec` / `ModuleSelector` and set layout with
+`CPAction`:
 
 ```python
-class <TopModelClass>(...):
-    CP_MODULE_CONFIG = {
-        "<AttentionRuntimeClass>": {"qkv_layout": "BHSD"},
-    }
+from mvp_engine.distributed.cp import CPAction, CPPlanSpec
+from mvp_engine.distributed.core.rules import ModuleRuleSpec, ModuleSelector
+
+def build_cp_plan_spec(self, model):
+    return CPPlanSpec(
+        rules=(
+            ModuleRuleSpec(
+                name="ulysses_attn",
+                selector=ModuleSelector(module_type="<AttentionRuntimeClass>"),
+                action=CPAction(qkv_layout="BHSD", implementation="ulysses"),
+                expect="one_or_more",
+            ),
+        ),
+        parameter_grad_sums=(...),  # exact ParameterGradSumAction paths
+    )
 ```
 
-`parallelize_model(...)` reads this metadata when CP is active and routes
-matching attention modules through Ulysses. Class-level metadata is preferred,
-but recipe-local patchers may also bind `model.CP_MODULE_CONFIG` dynamically
-before `parallelize_model(...)`; installed tests should recognize either pattern.
-If the installed model wraps or overrides attention dispatch, also validate the
-executable dispatch path with `mechanisms/custom_attention_dispatch.md`.
-If its forward calls Transformers `create_causal_mask`, register the same CP
-backend with `AttentionMaskInterface`; attention registration alone may drop a
-local padding mask. Keep mask behavior identical across context ranks, or prove
-that the path is mask-free through complete packed/varlen metadata.
+`parallelize_model(..., provider)` builds and applies the plan: matching modules
+get Ulysses via `AttentionInterface` (`ulysses_sp`). Prefer inspectable provider
+rules in recipe code over ad-hoc model attributes. If the installed model wraps
+or overrides attention dispatch, also validate the executable path with
+`mechanisms/custom_attention_dispatch.md`. If its forward calls Transformers
+`create_causal_mask`, register the same CP backend with `AttentionMaskInterface`;
+attention registration alone may drop a local padding mask. Keep mask behavior
+identical across context ranks, or prove a mask-free packed/varlen path.
 
 ### 5. Prepare Context-Local Batches
 
@@ -266,22 +284,29 @@ Use CPKit transforms deliberately:
 - `scatter_seq_gather_hidden(...)` before returning to local sequence/full
   hidden LLM execution.
 
-### 7. Sync CP Gradients
+### 7. CP Gradient SUM (Engine-Owned)
 
-At synchronized optimizer steps:
+The base engine wraps forward+backward in
+`grad_accumulation_scope(model, plan, micro_step, window_size=...)`. When the
+accumulation window closes, the scope runs
+`reduce_cp_tp_parameter_grads(model=model, plan=plan)` (CP SUM then TP sequence
+SUM from the bound plan). Then `optimizer_step` clips and steps.
 
 ```python
-stats = self.token_loss_kit.reduce_window()
-self.scaler.unscale_(self.optimizer)
-self.token_loss_kit.rescale_grads(self.model.parameters(), stats)
-if self.parallel_mesh.cp.active:
-    sync_cp_grads(self.model)
-clip_grad_norm_(self.model, max_grad_norm)
+# train_exec_step (base Engine; keep if overriding)
+with grad_accumulation_scope(
+    self.model, self.parallel_plan, ctx.micro_step, window_size=ctx.window_size
+):
+    self.forward_step(ctx)
+    self.backward_step(ctx)
+if ctx.is_step_end:
+    self.optimizer_step(ctx)  # clip_grad_norm_ then optimizer.step
 ```
 
-Order matters: unscale, token/global gradient rescale, CP gradient sync, clip,
-optimizer step. Keep CP sync in recipe engines that actually run CP, not shared
-base engines.
+Declare which parameters need CP SUM in `CPPlanSpec.parameter_grad_sums`. If a
+recipe adds AMP unscale or token/global rescale, those belong after the scope
+has closed the window (so CP/TP SUM already ran) and before clip/step. Each
+parameter should appear under at most one of the CP or TP SUM schedules.
 
 ## Test Catalog
 
@@ -365,10 +390,10 @@ Report:
 
 - files changed;
 - CP size and mesh config;
-- attention classes covered by `CP_MODULE_CONFIG`;
+- attention classes selected by `CPPlanSpec` / `CPAction` rules;
 - fields covered by `CPSequenceSpec`;
 - model-family patch location and matched mechanism files;
-- where `sync_cp_grads(...)` runs;
+- that `grad_accumulation_scope` / `reduce_cp_tp_parameter_grads` run on window close;
 - installed tests and results;
 - smoke/parity commands, collected evidence, and results;
 - unresolved blocked runtime validation, if any.

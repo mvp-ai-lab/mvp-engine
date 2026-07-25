@@ -66,12 +66,16 @@ At sync step:
 1. reduce accumulated `loss_sum`, `total_token_count`, and
    `effective_token_count`;
 2. require positive `global_effective_token_count`;
-3. unscale optimizer gradients;
+3. unscale optimizer gradients only if the recipe owns a `GradientScaler`
+   (base Engine does not; bf16/fp32 pass through);
 4. multiply gradients by `gradient_scale`;
 5. clip gradients;
-6. optimizer step, scaler update, scheduler step;
+6. optimizer step, optional scaler update, scheduler step;
 7. log global token metrics;
 8. reset accumulation metrics.
+
+Token/loss stats reduce as int64 counts and float32 loss sums (not float64) so
+HCCL/NCCL backends both work.
 
 ## Logging
 

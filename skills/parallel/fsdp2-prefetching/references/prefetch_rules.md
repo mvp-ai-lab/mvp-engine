@@ -1,23 +1,62 @@
 # FSDP2 Prefetch Rules
 
 Use this reference when choosing custom FSDP2 prefetch edges for a recipe-local
-model hook.
+plan provider.
 
 ## Runtime Contract
 
-`mvp_engine/distributed/fsdp2.py` applies FSDP2 wrapping first, then resolves:
+`mvp_engine/distributed/dp/_fsdp_plan.py` builds an `FSDPPlan`. When
+`data_parallel.fsdp_prefetch` is true, it calls:
 
 ```python
-model.__class__.APPLY_FSDP2_CUSTOM_PREFETCHING(model)
+provider.build_fsdp_prefetch_plan(model)  # -> FSDPPrefetchPlan
 ```
 
-The hook must therefore read live module instances from `model` after wrapping
+`mvp_engine/distributed/dp/fsdp.py` applies FSDP2 wrapping first, then runs:
+
+```python
+plan.prefetch.apply(model)
+```
+
+The apply callable must read live module instances from `model` after wrapping
 and call PyTorch FSDP2 methods on those modules:
 
 ```python
 module.set_modules_to_forward_prefetch([...])
 module.set_modules_to_backward_prefetch([...])
 ```
+
+Provider shape:
+
+```python
+from mvp_engine.distributed.dp import FSDPPrefetchPlan
+
+def apply_fsdp2_custom_prefetching_for_<model_name>(model: nn.Module) -> None:
+    if getattr(model, "_fsdp2_prefetching_configured", False):
+        return
+    ...
+    model._fsdp2_prefetching_configured = True
+
+def build_fsdp_prefetch_plan(self, model: nn.Module) -> FSDPPrefetchPlan | None:
+    return FSDPPrefetchPlan(
+        apply=apply_fsdp2_custom_prefetching_for_<model_name>,
+        strategy="custom",
+    )
+```
+
+Enable in the plan config passed to `parallelize_model`:
+
+```python
+{
+    "data_parallel": {
+        "gradient_reduction": "sum",  # or "mean"
+        "fsdp_prefetch": True,
+    },
+}
+```
+
+When `fsdp_prefetch=true`, `build_fsdp_prefetch_plan` must return an
+`FSDPPrefetchPlan` (not `None`).
 
 ## Edge Rules
 
@@ -84,11 +123,13 @@ Tuning rules:
 
 ## Wrap Granularity
 
-Prefetching quality depends on the FSDP2 wrap plan. A good prefetch edge cannot
-fix a poor communication group.
+Prefetching quality depends on the FSDP2 wrap plan from
+`ParallelPlanProvider.build_fsdp_plan_spec` / `FSDPPlanSpec`. A good prefetch
+edge cannot fix a poor communication group.
 
 - Prefer repeated compute blocks such as transformer blocks, ViT blocks, decoder
-  layers, or large modality-specific blocks as FSDP2 targets.
+  layers, or large modality-specific blocks as FSDP2 targets
+  (`FSDPAction(wrap=True, ...)`).
 - Avoid wrapping the whole model as one unit when throughput matters; there is no
   next unit to overlap with current compute.
 - Avoid wrapping tiny modules such as individual norms, small projections, or
@@ -161,7 +202,7 @@ prefetch from `vision_last` to the next wrapped language block instead.
 
 ## Idempotence
 
-Every hook should be safe to call twice:
+Every apply callable should be safe to call twice:
 
 ```python
 if getattr(model, "_fsdp2_prefetching_configured", False):
@@ -172,8 +213,8 @@ model._fsdp2_prefetching_configured = True
 
 ## Impact Validation
 
-Structure and smoke tests can prove that the hook exists and runs. Edge identity
-requires an impact test:
+Structure and smoke tests can prove that the provider plan exists and runs. Edge
+identity requires an impact test:
 
 - build the real FSDP2-wrapped model;
 - resolve expected module paths to live module objects;

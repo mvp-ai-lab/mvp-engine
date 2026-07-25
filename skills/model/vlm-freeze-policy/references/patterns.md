@@ -50,15 +50,16 @@ Order matters when prefixes overlap. Match the more specific group first.
 
 ## Build Order
 
-Recommended order:
+Recommended order (matches kit + current VLM recipes):
 
 1. load model;
-2. apply compatibility patches, forward injections, and checkpointing hooks;
+2. apply compatibility patches, forward injections, and FLOPs/token-loss patches;
 3. apply freeze policy;
 4. upcast or count trainable parameters;
-5. compile if enabled;
-6. parallelize model;
-7. build optimizer from parameters where `requires_grad` is true.
+5. gradient checkpointing if enabled;
+6. compile if enabled;
+7. `parallelize_model(...)` and return the bound `(model, plan)` pair from `prepare_model`;
+8. build optimizer (in `prepare_optimizer`) from parameters where `requires_grad` is true.
 
 ## FLOPs And MFU
 

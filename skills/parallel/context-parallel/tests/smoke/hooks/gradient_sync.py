@@ -1,10 +1,10 @@
-"""Runtime gradient-sync smoke assertions.
+"""Runtime gradient-SUM smoke assertions.
 
 Test metadata:
 - id: cp.smoke.gradient_sync
 - layer: smoke
 - applies_when:
-  - CP gradient synchronization is enabled
+  - CP parameter-gradient SUM is enabled on the bound plan
 - resources:
   gpu: true when the model is initialized only in the real train path
 - installs_to:
@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from common import (
     apply_recipe_config,
-    assert_cp_grad_sync_executed,
-    instrument_cp_grad_sync,
+    assert_cp_parameter_grad_sum_executed,
+    instrument_cp_parameter_grad_sum,
 )
 
 from mvp_engine.testing.smoke import smoke_assertion
@@ -25,61 +25,67 @@ from mvp_engine.testing.smoke import smoke_assertion
 @smoke_assertion(
     id="cp.smoke.gradient_sync.install",
     phase="before_train_end",
-    checks="Verifies and instruments runtime CP grad-sync when context parallel grad sync is enabled.",
-    failure_means="Optimizer-order contracts may pass while runtime CP gradients are never synchronized.",
-    repair="Call the CP grad-sync kit during model setup and keep sync_cp_grads(...) in optimizer_step.",
+    checks="Verifies and instruments plan-owned CP parameter-grad SUM when context parallel is active.",
+    failure_means="Optimizer-order contracts may pass while runtime CP gradients are never reduced.",
+    repair=(
+        "Declare CPPlanSpec.parameter_grad_sums and keep Engine.train_exec_step "
+        "(grad_accumulation_scope → reduce_cp_tp_parameter_grads)."
+    ),
 )
 def assert_before_train_end(engine) -> None:
-    """Assert runtime CP grad sync is attached and wrap its real sync method."""
-    cp_config = engine.config.parallel.backend_kwargs.cp
+    """Assert bound CP plan has SUM rules and wrap reduce_cp_tp_parameter_grads."""
     if hasattr(engine, "parallel_mesh"):
         context_size = engine.parallel_mesh.cp.world_size
     else:
         context_size = engine.config.parallel.mesh.context
-    if context_size <= 1 or not bool(cp_config.grad_sync):
+    if context_size <= 1:
         return
-    instrument_cp_grad_sync(engine)
+    instrument_cp_parameter_grad_sum(engine)
 
 
 @smoke_assertion(
     id="cp.smoke.gradient_sync.snapshot",
     phase="optimizer_step_start",
-    checks="Snapshots the CP synchronizer call count at the start of every optimizer-step invocation.",
-    failure_means="A prior successful synchronization could hide a later optimizer step that skipped CP sync.",
-    repair="Keep the gradient-sync smoke hook installed across the complete optimizer-step invocation.",
+    checks="Requires CP/TP SUM to have run when the accumulation window closed before optimizer_step.",
+    failure_means="A prior successful reduction could hide a later window that skipped CP SUM.",
+    repair="Keep grad_accumulation_scope around forward/backward so reduce runs on window close.",
 )
 def assert_optimizer_step_start(engine, ctx) -> None:
-    """Record the per-step baseline needed to reject cumulative false passes."""
-    cp_config = engine.config.parallel.backend_kwargs.cp
+    """CP SUM runs at scope exit before optimizer_step hooks fire."""
     context_size = engine.parallel_mesh.cp.world_size
-    if context_size <= 1 or not bool(cp_config.grad_sync):
+    if context_size <= 1:
         return
     assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
-    engine._cp_smoke_grad_sync_calls_before_step = int(getattr(engine, "_cp_smoke_grad_sync_calls", 0))
+    before = int(getattr(engine, "_cp_smoke_grad_sum_calls_at_last_step_end", 0))
+    after = int(getattr(engine, "_cp_smoke_grad_sum_calls", 0))
+    assert after == before + 1, (
+        f"Window close must execute reduce_cp_tp_parameter_grads exactly once; calls changed {before} -> {after}."
+    )
+    engine._cp_smoke_grad_sum_calls_before_step = after
 
 
 @smoke_assertion(
     id="cp.smoke.gradient_sync.executed",
     phase="optimizer_step_end",
-    checks="Verifies an active synchronized optimizer step reduced non-empty gradients across the CP group.",
-    failure_means="CP grad sync may be attached but absent, misplaced, or a no-op on the real optimizer path.",
-    repair="Run sync_cp_grads(model) after rescaling and before clipping/step on every synchronized CP step.",
+    checks="Verifies non-empty CP-scheduled gradients were reduced and optimizer_step did not re-run SUM.",
+    failure_means="CP grad SUM may be missing, empty, or duplicated on the real train path.",
+    repair="Keep plan-owned reduce_cp_tp_parameter_grads via grad_accumulation_scope on the train path.",
 )
 def assert_optimizer_step_end(engine, ctx) -> None:
-    """Require the attached synchronizer to execute on each completed sync step."""
-    cp_config = engine.config.parallel.backend_kwargs.cp
+    """Require the instrumented reduce to have non-empty CP stats for this step."""
     context_size = engine.parallel_mesh.cp.world_size
-    if context_size <= 1 or not bool(cp_config.grad_sync):
+    if context_size <= 1:
         return
 
-    before = getattr(engine, "_cp_smoke_grad_sync_calls_before_step", None)
-    assert isinstance(before, int), "The CP gradient-sync per-step baseline was not recorded."
-    after = int(getattr(engine, "_cp_smoke_grad_sync_calls", 0))
+    before = getattr(engine, "_cp_smoke_grad_sum_calls_before_step", None)
+    assert isinstance(before, int), "The CP gradient-SUM per-step baseline was not recorded."
+    after = int(getattr(engine, "_cp_smoke_grad_sum_calls", 0))
     assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
-    assert after == before + 1, (
-        f"The synchronized optimizer step must execute CP grad sync exactly once; calls changed {before} -> {after}."
+    assert after == before, (
+        f"optimizer_step must not re-run CP/TP SUM; calls changed {before} -> {after}."
     )
-    assert_cp_grad_sync_executed(engine)
+    assert_cp_parameter_grad_sum_executed(engine)
+    engine._cp_smoke_grad_sum_calls_at_last_step_end = after
 
 
 apply_recipe_config(globals())

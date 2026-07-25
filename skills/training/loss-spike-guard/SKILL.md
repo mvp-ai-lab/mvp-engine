@@ -146,7 +146,8 @@ Review the modified recipe without running tests:
 - zero-token micro-batches do not trigger skip;
 - skipped micro-batches zero loss contribution before backward and before final
   metric updates;
-- no repo-wide loss-guard logic was added to `mvp_engine/`;
+- guards come from kit APIs (`LossKit` / `TokenNormedLossKit`); do not reimplement
+  skip logic in recipes or outside `mvp_engine/kit/loss/`;
 - structure or smoke checks are not reported as completed skip-impact validation.
 
 ### Hard Validation

@@ -48,7 +48,9 @@ def test_engine_structure(engine_class: type) -> None:
     module_name = engine_class.__module__.rsplit(".", 1)[0].rsplit(".", 1)[0]
     assert module_name.startswith("recipes."), "Engine must be recipe-local."
     prepare_model_source = textwrap.dedent(inspect.getsource(engine_class.prepare_model))
-    assert "model" in prepare_model_source.lower(), "prepare_model must construct or return the migrated model."
+    assert "model" in prepare_model_source.lower(), (
+        "prepare_model must construct the migrated model and return the parallelize (model, plan) pair."
+    )
 
 
 def assert_before_train_start(engine) -> None:

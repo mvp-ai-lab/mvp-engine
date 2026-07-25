@@ -43,5 +43,6 @@ def test_config_structure(config) -> None:
         assert hasattr(mesh, field_name), f"parallel.mesh must expose `{field_name}`."
 
     cp_config = config.parallel.backend_kwargs.cp
-    for field_name in ("implementation", "attn_implementation", "grad_sync", "grad_reduce_dtype"):
+    # Maps into parallelize_model context_parallel {implementation, attn_implementation}.
+    for field_name in ("implementation", "attn_implementation"):
         assert hasattr(cp_config, field_name), f"parallel.backend_kwargs.cp must expose `{field_name}`."

@@ -1,7 +1,13 @@
 """Recipe-local assertions for the new-recipe-template skill.
 
-Copy this file to:
-recipes/<recipe>/tests/skills/new-recipe-template/asserts.py
+Split these helpers into the structure loader layout:
+
+recipes/<recipe>/tests/skills/new-recipe-template/structure/file.py
+recipes/<recipe>/tests/skills/new-recipe-template/structure/config.py
+recipes/<recipe>/tests/skills/new-recipe-template/structure/engine.py
+
+The structure runner only imports
+``tests/skills/<skill-id>/structure/{file,config,engine}.py``.
 """
 
 import inspect

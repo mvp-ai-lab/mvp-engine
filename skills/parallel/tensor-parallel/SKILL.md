@@ -1,8 +1,8 @@
 ---
 name: tensor-parallel
 description: Add, review, update, and validate recipe-local tensor-parallel
-  plans, TP metadata postprocessors, and compatible mesh config for mvp-engine
-  models.
+  plans via ParallelPlanProvider, TPPlanSpec rules, and compatible mesh config
+  for mvp-engine models.
 ---
 
 # Tensor Parallel
@@ -11,16 +11,26 @@ description: Add, review, update, and validate recipe-local tensor-parallel
 
 Add tensor parallelism without changing model math:
 
-- define a recipe/model-local `TP_MODULE_CONFIG`;
-- bind it on the top-level model class as `TP_MODULE_CONFIG`;
-- add `TP_MODULE_POSTPROCESSORS` only when sharding changes module-local runtime
-  metadata;
-- set a compatible `parallel.mesh.tensor` layout;
-- keep model-specific TP logic in the recipe/model implementation.
+- implement a recipe-local `ParallelPlanProvider.build_tp_plan_spec(model)`;
+- express TP with `TPPlanSpec` / `ModuleRuleSpec` / `TPAction` / `TPPlacement`;
+- attach optional per-action `postprocess` only when sharding changes module-local
+  runtime metadata;
+- enable TP with `tensor_parallel.enabled` when `parallel.mesh.tensor > 1`;
+- call `parallelize_model(model, mesh, config, provider)` and return
+  `(model, ParallelPlan)` from `prepare_model()`.
 
-The repo runtime contract is fixed: `mvp_engine/distributed/tp.py` reads
-`model.__class__.TP_MODULE_CONFIG`, applies `parallelize_module(...)`, then runs
-optional `TP_MODULE_POSTPROCESSORS`.
+The repo runtime contract is fixed:
+
+1. `mvp_engine/distributed/parallelize.py` builds a bound plan via
+   `ParallelPlanProvider`, then applies CP → TP → DP.
+2. `mvp_engine/distributed/tp/plan.py` builds `TPPlan` from
+   `provider.build_tp_plan_spec(model)` when `tensor_parallel.enabled` is true.
+3. `mvp_engine/distributed/tp/tp.py` applies placements with
+   `parallelize_module(...)`, then runs each action's optional `postprocess`.
+
+Recipe TP intent is expressed only through `ParallelPlanProvider.build_tp_plan_spec`
+returning a `TPPlanSpec` of `ModuleRuleSpec` / `TPAction` / `TPPlacement` values,
+optionally with per-action `postprocess` callables.
 
 ## Required Inputs
 
@@ -28,7 +38,8 @@ Identify these before editing:
 
 - target recipe path;
 - top-level model class used by training;
-- model builder and `prepare_model()` path;
+- model builder and `prepare_model()` path (must return `(model, ParallelPlan)`);
+- recipe-local `ParallelPlanProvider` (or where one must be added);
 - repeated module classes containing TP-covered linears;
 - direct child names of target `nn.Linear` modules;
 - forward code that reshapes, splits, indexes, or caches head/expert metadata;
@@ -47,7 +58,7 @@ cannot be derived from the task.
 Search the recipe first:
 
 ```bash
-rg -n "TP_MODULE_CONFIG|TP_MODULE_POSTPROCESSORS|parallelize_model|parallel.mesh" recipes/<recipe>
+rg -n "ParallelPlanProvider|build_tp_plan_spec|TPPlanSpec|parallelize_model|parallel.mesh" recipes/<recipe>
 rg -n "RuntimeContext|DataLoadMesh|device_mesh|dp_dims|DistributedSampler|rank|world_size" recipes/<recipe>
 rg -n "q_proj|k_proj|v_proj|out_proj|fc1|fc2|gate_proj|up_proj|down_proj" recipes/<recipe>
 ```
@@ -55,53 +66,89 @@ rg -n "q_proj|k_proj|v_proj|out_proj|fc1|fc2|gate_proj|up_proj|down_proj" recipe
 Find:
 
 - where the top-level model class is defined or subclassed;
-- where `parallelize_model(...)` is called;
+- where `parallelize_model(...)` is called and which provider is passed;
 - which repeated block classes contain attention, MLP, projector, expert, or
   head linears;
 - whether dataloading shards samples by all global ranks or only by data-parallel
   mesh dimensions;
-- whether FSDP2 prefetching or other runtime class attributes already live on
-  the same top-level class.
+- whether FSDP wrap rules or prefetch plans live on the same provider.
 
-### 2. Draft The TP Plan
+### 2. Draft The TP Plan Spec
 
-Build `TP_MODULE_CONFIG` as:
-
-```python
-MODEL_TP_MODULE_CONFIG: dict[str, object] = {
-    "<RuntimeBlockClass>": {
-        "q_proj": "col",
-        "k_proj": "col",
-        "v_proj": "col",
-        "o_proj": "row",
-    },
-}
-```
-
-Use runtime class names as keys. Use direct child linear names as plan keys.
-Plan values should be `"col"` or `"row"` unless the recipe has a documented
-custom `ParallelStyle`.
-
-Read `references/tp_rules.md` when mapping attention, MLP, VLM projector, MoE,
-or metadata-sensitive modules.
-
-### 3. Bind The Plan
-
-Bind the plan on the top-level class that training actually instantiates:
+Build `TPPlanSpec` rules as:
 
 ```python
-class <TopModelClass>(...):
-    TP_MODULE_CONFIG = MODEL_TP_MODULE_CONFIG
+from mvp_engine.distributed.core.rules import ModuleRuleSpec, ModuleSelector
+from mvp_engine.distributed.tp import TPAction, TPPlacement, TPPlanSpec
+
+def build_tp_plan_spec(self, model: nn.Module) -> TPPlanSpec:
+    return TPPlanSpec(
+        rules=(
+            ModuleRuleSpec(
+                name="decoder_layer_tp",
+                selector=ModuleSelector(module_type="<RuntimeBlockClass>"),
+                action=TPAction(
+                    placements=(
+                        TPPlacement("q_proj", "col"),
+                        TPPlacement("k_proj", "col"),
+                        TPPlacement("v_proj", "col"),
+                        TPPlacement("o_proj", "row"),
+                    ),
+                    postprocess=None,  # or a callable(module, tp_mesh)
+                ),
+                expect="one_or_more",
+            ),
+        ),
+    )
 ```
 
-If the top-level class already carries `APPLY_FSDP2_CUSTOM_PREFETCHING` or other
-runtime class attributes, merge `TP_MODULE_CONFIG` onto that same class. Do not
-create a second wrapper class with the same purpose.
+Rules:
+
+- select modules by exact path or runtime class name / type;
+- placement names must be direct children of the selected module;
+- `"col"` / `"row"` placements require `nn.Linear`;
+- `"sequence"` placements are sequence-parallel only (see sequence-parallel skill);
+- plan values are `"col"`, `"row"`, or `"sequence"` only.
+
+Read `references/tp_rules.md` for attention, MLP, VLM, MoE, and metadata notes.
+Treat code under `mvp_engine/distributed/tp/` as source of truth if anything
+diverges.
+
+### 3. Wire Provider And Engine
+
+Implement all provider methods required by `ParallelPlanProvider` on one recipe
+object (TP, FSDP, DDP, CP, prefetch). Example call shape:
+
+```python
+from mvp_engine.distributed import ParallelPlan, parallelize_model
+
+def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
+    model = ...
+    tensor_active = self.parallel_mesh.tp.active
+    return parallelize_model(
+        model,
+        self.parallel_mesh,
+        {
+            "data_parallel": {
+                "gradient_reduction": "sum",  # or "mean"; required
+                # "additional_args": {"mp_policy": ..., "reshard_after_forward": ...},
+            },
+            "tensor_parallel": {
+                "enabled": tensor_active,
+                "sequence_parallel": False,
+            },
+        },
+        provider=self.parallel_plan_provider,  # recipe-local ParallelPlanProvider
+    )
+```
+
+Engine contract: `Engine.prepare_model` must return `(model, ParallelPlan)`;
+`before_train` unpacks into `self.model` and `self.parallel_plan`.
 
 ### 4. Add Postprocessors Only When Needed
 
-Add `TP_MODULE_POSTPROCESSORS` only when module-local metadata must change after
-TP sharding. Common examples:
+Set `TPAction.postprocess` only when module-local metadata must change after TP
+sharding. Common examples:
 
 - attention modules cache `num_heads`, `num_key_value_heads`, or `all_head_size`;
 - MoE or routed modules cache local expert counts;
@@ -109,13 +156,14 @@ TP sharding. Common examples:
   global head/expert/hidden dimensions.
 
 Keep postprocessors local and idempotent. Mutate module runtime fields, not the
-global config.
+global config. Signature: `Callable[[nn.Module, Any], None]` (module, tp mesh).
 
 ### 5. Update Mesh Config
 
-Set `parallel.mesh.tensor` to the desired TP size. In this repo, pure TP without
-FSDP2 is rejected by `parallelize_model(...)`, so `parallel.mesh.shard` must be
-greater than one when `tensor > 1`.
+Set `parallel.mesh.tensor` to the desired TP size. An active tensor mesh requires
+a non-empty `TPPlan`. FSDP2 requires an active `shard` mesh dimension; pure TP
+without FSDP2 is rejected by aggregate plan validation, so `parallel.mesh.shard`
+must be greater than one when `tensor > 1`.
 
 Preserve the intended data-parallel product:
 
@@ -146,22 +194,23 @@ Data-loading rules:
 
 Review the modified recipe without running tests:
 
-- `TP_MODULE_CONFIG` is bound on the real top-level model class;
-- config keys match runtime class names and plan keys match direct child
-  modules;
-- plan values are valid TP modes and match expansion/merge semantics;
-- all metadata-sensitive modules were reviewed for postprocessing;
-- postprocessors, if present, are idempotent and mutate only local runtime
-  metadata;
-- TP, FSDP2 prefetching, and other class attributes are merged on the same
-  top-level class when used together;
+- a real `ParallelPlanProvider` supplies `build_tp_plan_spec`;
+- `prepare_model` calls `parallelize_model(..., provider=...)` and returns
+  `(model, plan)`;
+- `tensor_parallel.enabled` matches an active tensor mesh;
+- selectors resolve to the intended modules; placement names are direct children;
+- plan styles are valid and match expansion/merge semantics;
+- postprocess callables, if present, are idempotent and mutate only local
+  runtime metadata;
+- FSDP wrap / prefetch plans share the same provider when used together;
 - mesh `replicate`, `shard`, and `tensor` are compatible with the intended world
   size;
 - dataloading uses identical samples for ranks that differ only on the `tensor`
   mesh dimension;
 - global batch accounting excludes `tensor` and includes only data-parallel
   dimensions such as `replicate` and `shard`;
-- no generic TP DSL, YAML plan, or `mvp_engine/` runtime change was added;
+- TP intent stays in the recipe provider `TPPlanSpec` (no generic TP DSL and no
+  unsolicited `mvp_engine/` runtime change);
 - structure or smoke checks are not reported as completed sharding-impact
   validation.
 
@@ -172,6 +221,9 @@ Copy and adapt `references/asserts.py` into:
 ```text
 recipes/<recipe>/tests/skills/tensor-parallel/asserts.py
 ```
+
+The template already targets `ParallelPlanProvider` / `TPPlanSpec`; adapt
+paths and selectors to the recipe.
 
 Ensure the recipe has `tests/test_structure.py` and `tests/test_smoke.py`; use
 `tests/templates/` if missing.
@@ -213,10 +265,10 @@ across tensor ranks, while data-parallel ranks receive distinct slots.
 
 ## Output
 
-- State which model and config files changed.
-- Summarize the TP plan by runtime module class.
+- State which model, provider, and config files changed.
+- Summarize the TP plan by selector / runtime module class.
 - State whether TP postprocessors were added and why.
-- State final mesh settings.
+- State final mesh settings and `tensor_parallel` config.
 - State how dataloader sharding preserves identical batches within tensor groups.
 - Report soft validation and hard validation status.
 - Call out any remaining gap, such as no TP-active smoke run, no local-shape
@@ -224,5 +276,8 @@ across tensor ranks, while data-parallel ranks receive distinct slots.
 
 ## Read On Demand
 
-- `references/asserts.py`: recipe-local hard-validation assertion template.
+- `mvp_engine/distributed/tp/plan.py`, `tp/tp.py`, `core/provider.py`,
+  `parallelize.py`: source-of-truth runtime contract.
+- `references/asserts.py`: recipe-local hard-validation assertion template for
+  plan-provider APIs.
 - `references/tp_rules.md`: TP plan, postprocessor, mesh, and impact rules.

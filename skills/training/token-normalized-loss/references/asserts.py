@@ -40,7 +40,8 @@ def test_engine_structure(engine_class: type) -> None:
         "train_post_step must log token metrics from global reduced values."
     )
 
-    _assert_order(optimizer_source, "unscale_", "rescale_grads")
+    if "unscale_" in optimizer_source:
+        _assert_order(optimizer_source, "unscale_", "rescale_grads")
     _assert_order(optimizer_source, "rescale_grads", "clip_grad")
 
 

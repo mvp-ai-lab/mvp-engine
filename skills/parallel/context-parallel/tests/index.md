@@ -15,8 +15,8 @@ meaning, and anti-gaming rules.
   parallel mesh so context ranks are not treated as data-parallel ranks.
 - `contract/sequence_specs.py`: `CPSequenceSpec` covers token fields and safe
   padding.
-- `contract/gradient_sync_order.py`: `sync_cp_grads(...)` order in optimizer
-  steps.
+- `contract/gradient_sync_order.py`: `grad_accumulation_scope` /
+  `reduce_cp_tp_parameter_grads` relative to clip/optimizer step.
 
 ## Enable Conditionally
 
@@ -33,8 +33,8 @@ meaning, and anti-gaming rules.
   equal and non-empty across each active context group.
 - `smoke/hooks/auxiliary_hidden_layout.py`: phase assertions that wrap
   `model.forward` and verify LLM-bound auxiliary tensor layout.
-- `smoke/hooks/gradient_sync.py`: phase assertion for runtime CP grad-sync
-  attachment.
+- `smoke/hooks/gradient_sync.py`: phase assertion for runtime CP parameter-grad
+  SUM execution via `reduce_cp_tp_parameter_grads`.
 - `smoke/hooks/model_family_ownership.py`: phase assertions that wrap
   `model.forward` and observe model-family field ownership.
 - `smoke/hooks/packed_topology.py`: phase assertions that wrap configured

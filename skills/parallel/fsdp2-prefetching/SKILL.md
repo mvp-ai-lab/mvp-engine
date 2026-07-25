@@ -1,24 +1,34 @@
 ---
 name: fsdp2-prefetching
-description: Add, review, update, and validate recipe/model-local FSDP2
-  custom prefetching for models whose wrapped module execution order needs
-  explicit forward or backward prefetch edges.
+description: Add, review, update, and validate recipe-local FSDP2 custom
+  prefetching via ParallelPlanProvider.build_fsdp_prefetch_plan and
+  FSDPPrefetchPlan for models whose wrapped module order needs explicit edges.
 ---
 
 # FSDP2 Prefetching
 
 ## Goal
 
-Add a model-local FSDP2 prefetch hook without changing model math:
+Add a model-local FSDP2 prefetch plan without changing model math:
 
-- bind a callable on the top-level model class as
-  `APPLY_FSDP2_CUSTOM_PREFETCHING`;
+- implement `ParallelPlanProvider.build_fsdp_prefetch_plan(model)`;
+- return a typed `FSDPPrefetchPlan(apply=..., strategy=...)`;
+- enable it with `data_parallel.fsdp_prefetch=true` in the plan config passed to
+  `parallelize_model`;
 - install only prefetch edges between real FSDP2-wrapped modules;
-- keep wiring local to the recipe or model implementation;
-- avoid YAML toggles, generic graph DSLs, and repo-wide runtime helpers.
+- keep wiring local to the recipe provider / model implementation.
 
-The repo runtime contract is fixed: `mvp_engine/distributed/fsdp2.py` calls
-`model.__class__.APPLY_FSDP2_CUSTOM_PREFETCHING(model)` after FSDP2 wrapping.
+The repo runtime contract is fixed:
+
+1. `mvp_engine/distributed/dp/_fsdp_plan.py` calls
+   `provider.build_fsdp_prefetch_plan(model)` when
+   `data_parallel.fsdp_prefetch` is true and stores the result on `FSDPPlan`.
+2. `mvp_engine/distributed/dp/fsdp.py` applies FSDP wrapping, then runs
+   `plan.prefetch.apply(model)` when a prefetch plan is present.
+
+Recipe prefetch intent is expressed only through
+`ParallelPlanProvider.build_fsdp_prefetch_plan` returning an `FSDPPrefetchPlan`,
+enabled by `data_parallel.fsdp_prefetch=true` in the plan config.
 
 ## Required Inputs
 
@@ -26,12 +36,12 @@ Identify these before editing:
 
 - target recipe path;
 - top-level model class used by training;
-- model builder and `prepare_model()` path;
-- FSDP2 wrap targets from `_no_split_modules` or
-  `parallel.backend_kwargs.fsdp2.target_classes`;
+- model builder and `prepare_model()` path (must return `(model, ParallelPlan)`);
+- recipe-local `ParallelPlanProvider` and its `build_fsdp_plan_spec` wrap rules;
+- FSDP2 wrap targets from provider `FSDPPlanSpec` rules (`FSDPAction(wrap=True, ...)`);
 - top-level `forward()` and key submodule `forward()` execution order;
 - whether the model has branches, cross-layer jumps, shared blocks, mixture
-  layers, TP class attributes, or high-precision FSDP2 module groups;
+  layers, TP plan rules, or high-precision FSDP module groups;
 - recipe-local `tests/test_structure.py` and `tests/test_smoke.py`.
 
 Ask the user only if the real wrapped modules or execution order cannot be
@@ -44,17 +54,16 @@ derived from the recipe.
 Search the recipe first:
 
 ```bash
-rg -n "APPLY_FSDP2_CUSTOM_PREFETCHING|fully_shard|parallelize_model|_no_split_modules" recipes/<recipe>
-rg -n "target_classes|set_modules_to_.*prefetch" recipes/<recipe>
+rg -n "build_fsdp_prefetch_plan|FSDPPrefetchPlan|build_fsdp_plan_spec|fully_shard|parallelize_model" recipes/<recipe>
+rg -n "fsdp_prefetch|set_modules_to_.*prefetch|FSDPAction" recipes/<recipe>
 ```
 
 Find:
 
-- where the model class is defined or subclassed;
+- the recipe `ParallelPlanProvider`;
 - where FSDP2 wrapping is triggered through `parallelize_model(...)`;
-- which module classes are wrapped;
-- whether TP attributes such as `TP_MODULE_CONFIG` already live on the same
-  top-level model class.
+- which modules `FSDPPlanSpec` wraps (`FSDPAction(wrap=True, ...)`);
+- whether TP / CP plan methods already live on the same provider.
 
 ### 2. Map Runtime Order
 
@@ -63,17 +72,20 @@ order. Use the actual module instances that exist after construction, not names
 guessed from config.
 
 Only include modules wrapped by FSDP2. Do not add edges to helper modules,
-unwrapped projections, dataclass containers, or modules skipped by
-`ignore_modules`.
+unwrapped projections, dataclass containers, or modules selected with
+`FSDPAction(wrap=False)` (ignored params).
 
 Read `references/prefetch_rules.md` when branch transitions or sequential edge
-selection is not obvious.
+selection is not obvious. Prefer `mvp_engine/distributed/dp/` if anything
+diverges.
 
-### 3. Add The Hook
+### 3. Add The Prefetch Plan
 
-Add the smallest recipe/model-local callable near the model class:
+Add the smallest recipe-local callable and return it from the provider:
 
 ```python
+from mvp_engine.distributed.dp import FSDPPrefetchPlan
+
 def apply_fsdp2_custom_prefetching_for_<model_name>(model: nn.Module) -> None:
     if getattr(model, "_fsdp2_prefetching_configured", False):
         return
@@ -83,27 +95,41 @@ def apply_fsdp2_custom_prefetching_for_<model_name>(model: nn.Module) -> None:
     next_layer.set_modules_to_backward_prefetch([current_layer])
 
     model._fsdp2_prefetching_configured = True
+
+
+def build_fsdp_prefetch_plan(self, model: nn.Module) -> FSDPPrefetchPlan | None:
+    return FSDPPrefetchPlan(
+        apply=apply_fsdp2_custom_prefetching_for_<model_name>,
+        strategy="custom",
+    )
 ```
 
-Bind it on the top-level class that training actually instantiates:
+Enable in the plan config passed to `parallelize_model`:
 
 ```python
-class <TopModelClass>(...):
-    APPLY_FSDP2_CUSTOM_PREFETCHING = apply_fsdp2_custom_prefetching_for_<model_name>
+{
+    "data_parallel": {
+        "gradient_reduction": "sum",  # or "mean"; required
+        "fsdp_prefetch": True,
+        # "additional_args": {"mp_policy": ..., "reshard_after_forward": ...},
+    },
+}
 ```
 
-If the top-level class already carries TP or other runtime class attributes,
-merge this attribute onto that same class. Do not create a parallel wrapper
-class with the same purpose.
+When `fsdp_prefetch=true`, `build_fsdp_prefetch_plan` must return an
+`FSDPPrefetchPlan` (not `None`). Keep TP, FSDP, CP, and prefetch methods on the
+same provider object.
 
 ### 4. Keep The Wiring Local
 
 Use explicit loops and branches that mirror the model layout. Avoid:
 
 - `torch.fx`, tracing, or graph analysis;
-- config-driven prefetch edge lists;
 - generic prefetch registries or DSLs;
 - edits to `mvp_engine/` unless the user explicitly asks for runtime changes.
+
+`data_parallel.fsdp_prefetch` is the supported enable flag for the plan builder;
+do not invent alternate YAML edge lists.
 
 ## Validation
 
@@ -111,17 +137,19 @@ Use explicit loops and branches that mirror the model layout. Avoid:
 
 Review the modified recipe without running tests:
 
-- the hook is bound as `APPLY_FSDP2_CUSTOM_PREFETCHING` on the real top-level
-  model class;
-- FSDP2 still wraps the expected module classes;
+- provider implements `build_fsdp_prefetch_plan` and returns `FSDPPrefetchPlan`
+  when prefetch is enabled;
+- `data_parallel.fsdp_prefetch=true` in the plan config for prefetch-active runs;
+- `prepare_model` calls `parallelize_model(..., provider=...)` and returns
+  `(model, plan)`;
+- FSDP wrap rules still select the expected modules;
 - all prefetch targets are real wrapped modules and follow actual forward order;
 - backward edges follow the reverse dependency order and are intentionally
   minimal;
-- the hook is idempotent and safe to call twice;
-- TP and FSDP2 class attributes are merged on the same model class when both are
-  present;
-- no YAML toggle, generic prefetch DSL, graph helper, or `mvp_engine/` runtime
-  change was added;
+- the apply callable is idempotent and safe to call twice;
+- TP and FSDP plans share the same provider when both are present;
+- prefetch intent stays in the recipe provider `FSDPPrefetchPlan` (no unsolicited
+  `mvp_engine/` runtime change);
 - structure or smoke checks are not reported as completed prefetch-edge impact
   validation.
 
@@ -132,6 +160,9 @@ Copy and adapt `references/asserts.py` into:
 ```text
 recipes/<recipe>/tests/skills/fsdp2-prefetching/asserts.py
 ```
+
+The template already targets `FSDPPrefetchPlan` / `build_fsdp_prefetch_plan`;
+adapt paths and selectors to the recipe.
 
 Ensure the recipe has `tests/test_structure.py` and `tests/test_smoke.py`; use
 `tests/templates/` if missing.
@@ -144,7 +175,7 @@ pytest recipes/<recipe>/tests/test_smoke.py -q
 ```
 
 Run smoke with an FSDP2-active config or override, for example a shard mesh
-greater than one.
+greater than one, and plan config with `data_parallel.fsdp_prefetch=true`.
 
 Add optional impact validation when the task requires proof of installed edge
 identity. Use a recipe-local file such as:
@@ -159,8 +190,8 @@ targets by object identity.
 
 ## Output
 
-- State which model file and top-level class were updated.
-- State which callable was bound.
+- State which provider / model file and apply callable were updated.
+- State how `fsdp_prefetch` is enabled in the plan config.
 - Summarize the main forward and backward prefetch edges.
 - Report soft validation and hard validation status.
 - Call out any remaining gap, such as no FSDP2 smoke run or no edge-identity
@@ -168,5 +199,8 @@ targets by object identity.
 
 ## Read On Demand
 
-- `references/asserts.py`: recipe-local hard-validation assertion template.
+- `mvp_engine/distributed/dp/_fsdp_plan.py`, `dp/fsdp.py`, `core/provider.py`,
+  `parallelize.py`: source-of-truth prefetch contract.
+- `references/asserts.py`: recipe-local hard-validation assertion template for
+  plan-provider APIs.
 - `references/prefetch_rules.md`: edge selection rules and compact examples.

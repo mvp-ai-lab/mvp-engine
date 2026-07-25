@@ -10,7 +10,7 @@ from common import (
     apply_recipe_config,
     attention_interface_backends,
     attention_mask_interface_backends,
-    cp_module_config_names,
+    cp_plan_attention_class_names,
 )
 from transformers.masking_utils import AttentionMaskInterface
 
@@ -26,24 +26,25 @@ from mvp_engine.testing.contract import ContractContext, contract_assertion
         "This may be a valid dynamic patch, but it needs smoke-hook proof."
     ),
     repair=(
-        "Either bind CP_MODULE_CONFIG as inspectable metadata before parallelize_model(...), or enable "
-        "tests/smoke/hooks/attention_dispatch.py with recipe-local class names."
+        "Declare inspectable CPPlanSpec ModuleSelector(module_type=...) rules in build_cp_plan_spec, "
+        "or enable tests/smoke/hooks/attention_dispatch.py with recipe-local class names."
     ),
 )
 def assert_attention_metadata_contract(ctx: ContractContext) -> None:
-    """Assert configured attention classes are present in inspectable CP metadata."""
+    """Assert configured attention classes are present in inspectable CP plan metadata."""
     model_files = ctx.files(*ctx.setting("MODEL_FILE_GLOBS", ("model/**/*.py",)))
-    config_names = cp_module_config_names(model_files)
+    engine_files = ctx.files(*ctx.setting("ENGINE_FILE_GLOBS", ("engine/**/*.py",)))
+    config_names = cp_plan_attention_class_names([*model_files, *engine_files])
     assert config_names, (
-        "CP_MODULE_CONFIG is not statically inspectable in model files. If the recipe patches it dynamically, "
-        "enable tests/smoke/hooks/attention_dispatch.py for runtime proof."
+        "No inspectable CPPlanSpec ModuleSelector(module_type=...) rules found in model/engine sources. "
+        "If attention binding is dynamic, enable tests/smoke/hooks/attention_dispatch.py."
     )
     required_class_names = tuple(ctx.setting("CP_ATTENTION_CLASS_NAMES", ()))
     if required_class_names:
         missing = sorted(set(required_class_names) - config_names)
         assert not missing, (
-            f"CP_MODULE_CONFIG does not statically expose configured attention classes: {missing}. "
-            "If these classes are added dynamically, add smoke-hook runtime proof."
+            f"CPPlanSpec selectors do not statically expose configured attention classes: {missing}. "
+            "If these classes are selected dynamically, add smoke-hook runtime proof."
         )
 
 

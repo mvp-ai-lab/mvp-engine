@@ -28,8 +28,8 @@ import torch
 import torch.distributed as dist
 from common import (
     apply_recipe_config,
-    assert_cp_grad_sync_executed,
-    instrument_cp_grad_sync,
+    assert_cp_parameter_grad_sum_executed,
+    instrument_cp_parameter_grad_sum,
 )
 
 from mvp_engine.testing.smoke import smoke_assertion
@@ -43,16 +43,14 @@ _CORE_STEP_KEYS = ("effective_tokens", "loss")
 @smoke_assertion(
     id="cp.smoke.runtime_evidence.install",
     phase="before_train_end",
-    checks="Requires active CP gradient sync and instruments its real reduction path.",
+    checks="Requires active CP and instruments plan-owned parameter-grad SUM.",
     failure_means="Hard evidence could otherwise report a step without proving CP gradient semantics.",
-    repair="Enable CP grad sync and attach it during model parallelization before the smoke train step.",
+    repair="Bind CPPlan with parameter_grad_sums and keep grad_accumulation_scope on the train path.",
 )
 def assert_before_train_end(engine) -> None:
-    """Instrument CP sync independently of any optional companion smoke hook."""
+    """Instrument CP SUM independently of any optional companion smoke hook."""
     assert engine.parallel_mesh.cp.world_size > 1, "Hard CP smoke evidence requires actual context size > 1."
-    cp_config = engine.config.parallel.backend_kwargs.cp
-    assert bool(cp_config.grad_sync), "Hard CP smoke evidence requires CP gradient sync to be enabled."
-    instrument_cp_grad_sync(engine)
+    instrument_cp_parameter_grad_sum(engine)
 
 
 @smoke_assertion(
@@ -100,7 +98,7 @@ def assert_after_train_end(engine) -> None:
     assert observations, "No completed optimizer-step evidence was collected."
     steps_completed = int(engine.train_loop.state.steps_completed)
     assert steps_completed >= 1, "The smoke run did not complete an optimizer step."
-    assert_cp_grad_sync_executed(engine)
+    assert_cp_parameter_grad_sum_executed(engine)
 
     raw_output_dir = os.environ.get("MVP_CP_RUNTIME_EVIDENCE_DIR")
     assert raw_output_dir, "Set MVP_CP_RUNTIME_EVIDENCE_DIR to a unique shared evidence directory."
@@ -121,9 +119,9 @@ def assert_after_train_end(engine) -> None:
         "world_size": int(engine.parallel_mesh.global_world_size),
         "step": steps_completed,
         "mesh": _mesh_evidence(engine.parallel_mesh),
-        "cp_grad_sync": {
-            "calls": int(getattr(engine, "_cp_smoke_grad_sync_calls", 0)),
-            "stats": list(getattr(engine, "_cp_smoke_grad_sync_stats", ())),
+        "cp_parameter_grad_sum": {
+            "calls": int(getattr(engine, "_cp_smoke_grad_sum_calls", 0)),
+            "stats": list(getattr(engine, "_cp_smoke_grad_sum_stats", ())),
         },
         "steps": observations,
     }

@@ -30,8 +30,6 @@ def assert_cp_config_contract(ctx: ContractContext) -> None:
         assert cp_config.attn_implementation in {"sdpa", "flash_attention_2"}, (
             "cp.attn_implementation must be sdpa or flash_attention_2."
         )
-        assert isinstance(cp_config.grad_sync, bool), "cp.grad_sync must be a bool."
-        assert cp_config.grad_reduce_dtype in {"same", "float32"}, "cp.grad_reduce_dtype must be same or float32."
 
         if mesh.context > 1 or mesh.context == -1:
             assert mesh.shard != 1, "This repo requires FSDP2 shard > 1 when context mesh is active."
