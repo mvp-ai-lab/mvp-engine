@@ -16,17 +16,19 @@ Use `TokenNormedLossKit` for the standard objective:
 objective = sum(per_token_loss) / global_supervised_tokens
 ```
 
-Do not reimplement distributed loss/token accumulation in each recipe unless the
-kit cannot represent the training loop.
+Prefer `LLMEngine` when the recipe is a causal LM: it owns the shared
+`loss_step` / deferred-rescale path. Do not reimplement distributed loss/token
+accumulation in each recipe unless the kit cannot represent the training loop.
 
 ## Required Inputs
 
 - target recipe path;
 - model forward path and loss shape;
 - batch fields for total and supervised token counts;
-- engine `forward_step()`, `backward_step()`, `optimizer_step()`, and
-  `train_post_step()` paths;
-- gradient accumulation and `parallel_mesh`;
+- engine train path: `forward_step()`, `loss_step()`, `backward_step()`,
+  `optimizer_step()`, and `train_post_step()`;
+- gradient accumulation, `parallel_mesh`, and
+  `data_parallel.gradient_reduction == "sum"`;
 - recipe-local structure/smoke tests.
 
 ## Workflow
@@ -39,38 +41,58 @@ from mvp_engine.kit import TokenNormedLossKit
 self.token_loss_kit = TokenNormedLossKit(
     device=self.device,
     parallel_mesh=self.parallel_mesh,
+    spike_multiplier=getattr(self.config.optim, "loss_spike_skip_multiplier", None),
+    spike_window_size=int(getattr(self.config.optim, "loss_spike_skip_window_size", 8)),
+    spike_min_history=int(getattr(self.config.optim, "loss_spike_skip_min_history", 3)),
 )
 ```
 
-The kit infers the gradient-average layout from `parallel_mesh.dp` and reduces
-token/loss statistics across all non-`tensor` mesh dimensions. This includes
-`context` when context parallelism is active, while excluding tensor-parallel
-ranks that do not own different token slices.
+`TokenNormedLossKit` always constructs an internal `TokenNormedLossGuard`; the
+guard is a no-op when `spike_multiplier` is `None`. Do not call a separate
+`build_loss_guard` on the token-loss kit.
+
+Token/loss statistics reduce across all non-`tensor` mesh dimensions (including
+`context` when CP is active). Tensor-parallel ranks that do not own different
+token slices are excluded. Gradients must use SUM reduction on the same kit mesh
+(`TokenLossPlanHook` enforces `data_parallel.gradient_reduction == "sum"` and
+mesh identity after `prepare_model`).
 
 ### 2. Ensure Unreduced Per-Token Loss
 
 Prefer:
 
 ```python
-model = self.token_loss_kit.apply_chunked_token_loss_patch(model)
+from mvp_engine.kit.loss import apply_chunked_token_loss_patch
+
+model = apply_chunked_token_loss_patch(model)
 ```
 
 Use recipe-local loss code only when the model is not compatible with the
 chunked causal-LM patch.
 
-### 3. Accumulate And Backward
+### 3. Loss Step And Backward
 
-Override `backward_step()` (token SUM path is not the base equal-weight
-`loss_step` mean path). On **every** micro-batch:
+Base `train_exec_step` runs `forward_step` → `loss_step` → `backward_step`
+inside `grad_accumulation_scope`. Prefer overriding `loss_step()` (as
+`LLMEngine` does), not inventing a provisional backward divisor in
+`backward_step`.
 
-- compute `local_micro_loss_sum = outputs["loss"].sum()`;
+On **every** micro-batch in `loss_step`:
+
+- require `ctx.outputs["loss"]` as an unreduced per-token real float tensor with
+  grad;
+- `loss_sum = outputs["loss"].to(dtype=torch.float32).sum()`;
 - read `effective_tokens` and `total_tokens` from the batch;
-- call `accumulate_microbatch(..., backward_divisor=...)`;
-- backward the returned provisional loss.
+- optionally `guard_loss(loss_sum, effective_tokens, step=...)`; on skip, apply
+  the engine policy (zero the loss sum and accumulate with `effective_tokens=1`;
+  see `references/loss_accounting.md`);
+- `ctx.loss = accumulate_microbatch(loss_sum=..., effective_tokens=...,
+  total_tokens=...)` — the kit returns the **direct** unnormalized loss sum
+  (no `backward_divisor`, no provisional division).
 
-Do not gate accumulation on `ctx.is_step_end`. Base `train_exec_step` already
-wraps forward+backward in `grad_accumulation_scope`; do not re-wrap with the
-removed `mvp_engine.utils.training.accumulate_gradients`.
+Base `backward_step` then runs `ctx.loss.backward()`. Do not gate accumulation
+on `ctx.is_step_end`. Do not re-wrap with the removed
+`mvp_engine.utils.training.accumulate_gradients`.
 
 ### 4. Reduce And Rescale
 
@@ -79,12 +101,14 @@ At the loop-owned optimizer-step boundary (`optimizer_step`, when
 
 ```python
 stats = self.token_loss_kit.reduce_window()
-# Optional: only if the recipe owns a GradientScaler (no-op for bf16/fp32).
-# Base Engine no longer provides self.scaler; optim.mixed_precision is bf16|fp32.
+# If the recipe owns a GradientScaler: unscale_ before rescale_grads.
+# Base Engine has no self.scaler; optim.mixed_precision is bf16|fp32.
 self.token_loss_kit.rescale_grads(self.model.parameters(), stats)
 ```
 
-Then clip, step optimizer/scheduler, log reduced stats, and call `reset()`.
+`rescale_grads` multiplies every non-None gradient by
+`1 / stats.global_effective_tokens` once. Then clip, step optimizer/scheduler,
+log reduced stats, and call `reset()`.
 
 ## Validation
 
@@ -95,11 +119,13 @@ Then clip, step optimizer/scheduler, log reduced stats, and call `reset()`.
   sequence boundaries before local slicing;
 - `effective_tokens` matches shifted supervised labels after masking and
   packing;
-- all microbatches in one accumulation window use the same backward divisor;
+- plan uses gradient reduction `"sum"` on the kit mesh;
 - `reduce_window()` happens once per synchronized optimizer step;
-- `rescale_grads()` runs before clipping/optimizer step (and after any AMP
-  unscale if a recipe-owned scaler is present);
-- logs use `TokenLossStats.global_*` values.
+- `rescale_grads()` runs after `reduce_window` and before clipping/optimizer
+  step (and after any AMP unscale if a recipe-owned scaler is present);
+- logs use `TokenLossStats.global_*` values;
+- skipped-loss policy (when using `LLMEngine`) zeros the loss sum and keeps a
+  unit effective-token count for that micro-batch.
 
 ### Hard Validation
 

@@ -33,6 +33,7 @@ class EngineStage(StrEnum):
     TRAIN_PRE_STEP = "train_pre_step"
     TRAIN_EXEC_STEP = "train_exec_step"
     FORWARD_STEP = "forward_step"
+    LOSS_STEP = "loss_step"
     BACKWARD_STEP = "backward_step"
     OPTIMIZER_STEP = "optimizer_step"
     TRAIN_POST_STEP = "train_post_step"

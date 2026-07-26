@@ -30,8 +30,8 @@ if TYPE_CHECKING:
     )
     from .loss.loss import LossGuard, LossKit
     from .loss.token_loss import (
-        PerTokenLossGuard,
         TokenLossStats,
+        TokenNormedLossGuard,
         TokenNormedLossKit,
         apply_chunked_token_loss_patch,
     )
@@ -121,7 +121,6 @@ _EXPORT_MODULES = {
     "MLLMTokenizationHandler": ".mllm",
     "ModelInputs": ".mllm",
     "OptimKit": ".optim",
-    "PerTokenLossGuard": ".loss.token_loss",
     "QwenChatSchemaHandler": ".llm",
     "QwenChatTokenizationHandler": ".llm",
     "QwenImageHandler": ".mllm",
@@ -133,6 +132,7 @@ _EXPORT_MODULES = {
     "StepCountingKit": ".util",
     "StepEstimateResult": ".mllm",
     "TokenLossStats": ".loss.token_loss",
+    "TokenNormedLossGuard": ".loss.token_loss",
     "TokenNormedLossKit": ".loss.token_loss",
     "apply_chunked_token_loss_patch": ".loss.token_loss",
 }

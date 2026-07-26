@@ -7,6 +7,7 @@ from mvp_engine.utils.registry import Registry
 if TYPE_CHECKING:
     from .engine import Engine
     from .hooks import EngineStage, Hook, HookContext, HookManager, hook, on
+    from .llm_engine import LLMEngine
     from .loop import EngineLoop, LoopState, MicrobatchContext
 
 ENGINE_REGISTRY = Registry()
@@ -14,6 +15,7 @@ ENGINE_REGISTRY = Registry()
 
 __all__ = [
     "Engine",
+    "LLMEngine",
     "ENGINE_REGISTRY",
     "EngineLoop",
     "EngineStage",
@@ -33,6 +35,10 @@ def __getattr__(name: str):
         from .engine import Engine
 
         return Engine
+    if name == "LLMEngine":
+        from .llm_engine import LLMEngine
+
+        return LLMEngine
     if name in {"EngineLoop", "LoopState", "MicrobatchContext"}:
         from .loop import EngineLoop, LoopState, MicrobatchContext
 

@@ -17,34 +17,46 @@ sum(per_token_loss) / global_supervised_tokens
 
 The kit provides:
 
-- `apply_chunked_token_loss_patch(...)`;
-- `accumulate_microbatch(...)`;
-- `build_loss_guard(...)` and `guard_loss(...)` for optional per-token spike
-  skipping;
+- module-level `apply_chunked_token_loss_patch(...)` (import from
+  `mvp_engine.kit` / `mvp_engine.kit.loss`);
+- internal `TokenNormedLossGuard` construction (no separate
+  `build_loss_guard` on the token kit);
+- `guard_loss(...)` for optional per-token spike detection;
+- `accumulate_microbatch(...)` — returns the direct unnormalized loss sum;
 - `reduce_window()`;
-- `rescale_grads(...)`;
+- `rescale_grads(...)` — multiplies grads by `1 / global_effective_tokens`;
 - `reset()`.
+
+Prefer `LLMEngine` for the shared train path: `loss_step` accumulates and sets
+`ctx.loss`; base `backward_step` backprops `ctx.loss`; `optimizer_step` reduces
+and rescales.
 
 ## Required Inputs
 
-- recipe engine forward/backward/optimizer-step hooks;
+- recipe engine `forward_step` / `loss_step` / `backward_step` /
+  `optimizer_step` hooks (or subclass of `LLMEngine`);
 - batch fields for total and supervised token counts;
-- `parallel_mesh` for gradient-average and token-statistics communication
-  layouts;
-- model compatibility with the chunked causal-LM loss patch;
-- gradient accumulation divisor.
+- `parallel_mesh` for token-statistics communication (non-`tensor` dims);
+- plan with `data_parallel.gradient_reduction == "sum"` on the same mesh;
+- model compatibility with the chunked causal-LM loss patch when used.
 
 ## Workflow
 
-1. Create the kit in engine init with the local reduction device and
-   `parallel_mesh`.
-2. Patch the model if it does not already return unreduced per-token loss.
-3. In `backward_step()`, sum the microbatch loss and call
-   `accumulate_microbatch(...)`.
-4. At synchronized optimizer step, call `reduce_window()`, unscale the optimizer,
-   then call `rescale_grads(...)`.
-5. Clip gradients, step optimizer/scheduler, log reduced loss and token counts,
-   then call `reset()`.
+1. Create the kit in engine init with the local reduction device,
+   `parallel_mesh`, and optional spike config
+   (`spike_multiplier` / `spike_window_size` / `spike_min_history`). The guard
+   is constructed inside the kit.
+2. Patch the model with `apply_chunked_token_loss_patch` if it does not already
+   return unreduced per-token loss.
+3. Register `TokenLossPlanHook` (or use `LLMEngine.prepare_hooks`) so the bound
+   plan mesh matches the kit and uses SUM gradient reduction.
+4. In `loss_step()`, sum the microbatch loss, optionally `guard_loss(...)`, call
+   `accumulate_microbatch(...)`, and store the returned direct loss sum in
+   `ctx.loss`. Do not use `backward_divisor` or provisional division.
+5. Let base `backward_step` run `ctx.loss.backward()`.
+6. At synchronized optimizer step: `reduce_window()`, then if the recipe owns a
+   `GradientScaler` unscale first, then `rescale_grads(...)`, then clip / step /
+   log reduced stats / `reset()`.
 
 ## Validation
 
@@ -52,10 +64,13 @@ The kit provides:
 
 - model loss is unreduced per supervised token;
 - `effective_tokens` matches shifted labels after masking and packing;
-- all microbatches in one accumulation window use the same backward divisor;
-- gradient rescale happens after reduction and unscale, before clipping and
-  optimizer step;
-- logging uses reduced global stats.
+- gradients use SUM reduction on the kit mesh;
+- no provisional backward divisor;
+- gradient rescale happens after reduction (and after AMP unscale if present),
+  before clipping and optimizer step;
+- logging uses reduced global stats;
+- when using `LLMEngine` skip policy, skipped micro-batches zero the loss sum
+  and accumulate `effective_tokens=1` (engine policy).
 
 ### Hard Validation
 

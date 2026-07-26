@@ -57,8 +57,9 @@ Identify these before editing:
   `cu_seq_lens*` are built;
 - how dataloader distribution excludes context ranks and how a smoke hook can
   identify one logical sample before CP slicing;
-- train path: `grad_accumulation_scope` owns CP/TP SUM on window close; then
-  optional unscale/rescale, clip, step;
+- train path: `forward_step` → `loss_step` → `backward_step` inside
+  `grad_accumulation_scope`; scope owns CP/TP SUM on window close; then
+  optional AMP unscale, token/global `rescale_grads`, clip, step;
 - available runtime validation resources and invocation-scoped model/data
   paths; never copy user, checkout, cache, dataset, or run-specific paths into
   recipe tests.
@@ -298,15 +299,19 @@ with grad_accumulation_scope(
     self.model, self.parallel_plan, ctx.micro_step, window_size=ctx.window_size
 ):
     self.forward_step(ctx)
-    self.backward_step(ctx)
+    self.loss_step(ctx)  # token SUM: accumulate + set ctx.loss
+    self.backward_step(ctx)  # base path: ctx.loss.backward()
 if ctx.is_step_end:
-    self.optimizer_step(ctx)  # clip_grad_norm_ then optimizer.step
+    self.optimizer_step(ctx)  # reduce/rescale (token path), clip, step
 ```
 
 Declare which parameters need CP SUM in `CPPlanSpec.parameter_grad_sums`. If a
 recipe adds AMP unscale or token/global rescale, those belong after the scope
-has closed the window (so CP/TP SUM already ran) and before clip/step. Each
-parameter should appear under at most one of the CP or TP SUM schedules.
+has closed the window (so CP/TP SUM already ran) and before clip/step: unscale
+first when a recipe-owned scaler is present, then `rescale_grads`, then clip.
+Token-normed loss requires plan `data_parallel.gradient_reduction == "sum"` on
+the kit mesh. Each parameter should appear under at most one of the CP or TP SUM
+schedules.
 
 ## Test Catalog
 

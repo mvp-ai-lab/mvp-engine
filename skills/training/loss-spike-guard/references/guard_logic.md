@@ -23,8 +23,9 @@ Rules:
 
 ## Per-Token Loss
 
-Use a per-token guard only when the recipe computes unreduced loss and owns a
-supervised token count.
+Use `TokenNormedLossGuard` (via `TokenNormedLossKit`) when the recipe computes
+unreduced loss and owns a supervised token count. The kit always constructs the
+guard in `__init__`; it is a no-op when `spike_multiplier` is `None`.
 
 Inputs:
 
@@ -48,19 +49,34 @@ Do not feed unreduced tensors directly into the scalar guard.
 
 ## Engine Wiring
 
-Call the guard before backward:
+Call the guard before backward. Prefer `loss_step` on the token SUM path so base
+`backward_step` only sees `ctx.loss`.
+
+Scalar:
 
 ```python
 if not self.loss_kit.guard_loss(loss_value, step=ctx.step_before):
     loss = loss * 0.0
 ```
 
-For per-token loss handled by `TokenNormedLossKit`, call
-`self.token_loss_kit.guard_loss(loss_sum, token_count, step=ctx.step_before)`.
+Token-normalized (`TokenNormedLossKit` / `LLMEngine` policy):
 
-For per-token loss, zero the local loss sum used by metric accumulation when the
-micro-batch is skipped. Keep token counts unchanged unless the recipe's existing
-denominator semantics explicitly remove skipped samples.
+```python
+if not self.token_loss_kit.guard_loss(loss_sum, token_count, step=ctx.step_before):
+    # Engine policy: zero loss contribution; keep unit effective tokens so the
+    # accumulation window remains reducible after reduce_window().
+    loss_sum = loss_sum * 0.0
+    effective_tokens = 1
+ctx.loss = self.token_loss_kit.accumulate_microbatch(
+    loss_sum=loss_sum,
+    effective_tokens=effective_tokens,
+    total_tokens=total_tokens,
+)
+```
+
+`total_tokens` stays the real batch total. The unit `effective_tokens` on skip is
+an **engine policy** implemented by `LLMEngine`, not a kit default.
 
 Do not alter gradient accumulation, optimizer stepping, scaler updates,
-scheduler stepping, or zero-token handling only to support the guard.
+scheduler stepping, or introduce `backward_divisor` / provisional loss only to
+support the guard.

@@ -548,6 +548,7 @@ class Engine(ABC):
             window_size=ctx.window_size,
         ):
             self.forward_step(ctx)
+            self.loss_step(ctx)
             self.backward_step(ctx)
         if ctx.is_step_end:
             self.optimizer_step(ctx)
@@ -563,64 +564,44 @@ class Engine(ABC):
             outputs = self.model(ctx.data)
         ctx.outputs = outputs
 
-    def loss_step(self, ctx: MicrobatchContext) -> tuple[torch.Tensor, float | int | torch.Tensor]:
-        """Return the loss objective for one micro-batch.
+    @hook(EngineStage.LOSS_STEP)
+    def loss_step(self, ctx: MicrobatchContext) -> None:
+        """Compute the micro-batch training objective and store it in ``ctx.loss``.
 
-        The objective is a ``(numerator, weight)`` pair expressing a contribution
-        to the window's ratio-of-sums objective ``Σ numerator / Σ weight``:
-
-        - ``numerator``: scalar ``torch.Tensor`` connected to the autograd graph.
-        - ``weight``: detached, finite, non-negative scalar (int/float/tensor).
-
-        The base engine uses the equal-weight mean path, so the default
-        implementation returns ``(outputs["loss"], 1)`` and requires
-        ``plan.dp.gradient_reduction="mean"``. Subclasses that need
-        token/sample-weighted SUM loss should override this method together with
-        the backward/optimizer steps (e.g., future LLM/MLLM engines).
+        The base path is the equal-weight mean over the accumulation window:
+        ``ctx.loss = outputs["loss"] / window_size``. Subclasses with other
+        objectives (e.g. token-normalized SUM loss) override this method and
+        own any matching optimizer-step rescale.
 
         Args:
             ctx: Micro-batch context populated by ``forward_step``.
 
-        Returns:
-            A ``(numerator, weight)`` pair; the default weight is ``1``.
-
         Raises:
-            AssertionError: If ``ctx.outputs`` is missing or has no ``"loss"`` key.
+            AssertionError: If ``ctx.outputs`` is missing or has no ``"loss"``
+                or ``"logs"`` key.
+            ValueError: If the model loss is not a scalar tensor.
         """
         assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
         assert "loss" in ctx.outputs, "The model output must contain 'loss' key."
-        return ctx.outputs["loss"], 1
+        assert "logs" in ctx.outputs, "The model output must contain 'logs' key."
+
+        loss = ctx.outputs["loss"]
+        if not isinstance(loss, torch.Tensor) or loss.ndim != 0:
+            raise ValueError("The mean loss path requires a scalar loss tensor.")
+
+        ctx.loss = loss / ctx.window_size
 
     @hook(EngineStage.BACKWARD_STEP)
     def backward_step(self, ctx: MicrobatchContext) -> None:
-        """Run backward for one micro-batch under the mean loss path.
+        """Backpropagate the loss stored by ``loss_step``.
 
-        Retrieves ``(numerator, weight)`` from ``loss_step`` and runs
-        ``backward(numerator / window_size)``. Requires ``weight == 1`` so that
-        averaging over the accumulation window is the only normalization; DP,
-        CP, and TP gradient communication are owned by ``grad_accumulation_scope``.
-
-        Example:
-            A future SUM-based engine (e.g., LLM/MLLM engine) overrides this
-            method to call ``ctx.loss = numerator; ctx.loss.backward()`` and
-            records ``weight`` for a deferred window-end gradient scale.
+        DP, CP, and TP gradient communication are owned by
+        ``grad_accumulation_scope``.
 
         Args:
-            ctx: Micro-batch context populated by ``forward_step``.
-
-        Raises:
-            AssertionError: If ``ctx.outputs`` is missing the ``"logs"`` key.
-            ValueError: If ``numerator`` is not a scalar tensor or ``weight``
-                is not ``1`` (use a dedicated SUM engine for weighted loss).
+            ctx: Micro-batch context whose ``loss`` was set by ``loss_step``.
         """
-        assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
-        assert "logs" in ctx.outputs, "The model output must contain 'logs' key."
-
-        numerator, _ = self.loss_step(ctx)
-        if not isinstance(numerator, torch.Tensor) or numerator.ndim != 0:
-            raise ValueError("loss_step numerator must be a scalar tensor.")
-
-        ctx.loss = numerator / ctx.window_size
+        assert ctx.loss is not None, "loss_step must set ctx.loss before backward."
         ctx.loss.backward()
 
     @hook(EngineStage.OPTIMIZER_STEP)
