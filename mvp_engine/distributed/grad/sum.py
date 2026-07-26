@@ -136,27 +136,18 @@ def _resolve_target_parameter(
     for alias in target.aliases:
         parameter = by_path.get(alias)
         if parameter is None:
-            matches = {
-                id(parameter): parameter
-                for path, parameter in named
-                if path.endswith(f".{alias}")
-            }
+            matches = {id(parameter): parameter for path, parameter in named if path.endswith(f".{alias}")}
             if not matches:
                 raise ValueError(
-                    f"{owner} bound target lost pre-wrap alias {alias!r} for "
-                    f"{target.canonical_path!r} after wrapping."
+                    f"{owner} bound target lost pre-wrap alias {alias!r} for {target.canonical_path!r} after wrapping."
                 )
             if len(matches) != 1:
-                raise ValueError(
-                    f"{owner} bound target alias {alias!r} split into multiple physical parameters."
-                )
+                raise ValueError(f"{owner} bound target alias {alias!r} split into multiple physical parameters.")
             parameter = next(iter(matches.values()))
         aliases.append(parameter)
     parameter = aliases[0]
     if any(candidate is not parameter for candidate in aliases[1:]):
-        raise ValueError(
-            f"{owner} bound target aliases for {target.canonical_path!r} no longer share one identity."
-        )
+        raise ValueError(f"{owner} bound target aliases for {target.canonical_path!r} no longer share one identity.")
     return parameter
 
 
@@ -184,9 +175,7 @@ def _reduce_group(parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGr
     _bucketed_sum(active, group=group)
 
 
-def _presence_mask(
-    parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGroup | None
-) -> list[bool]:
+def _presence_mask(parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGroup | None) -> list[bool]:
     """One all-reduce of presence flags for the whole owner schedule."""
     device = _local_tensor(parameters[0]).device
     flags = torch.tensor(

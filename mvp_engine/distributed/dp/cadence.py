@@ -41,7 +41,9 @@ def reduction_completion(
         return DPReductionCompletion("ddp", ddp_all_reduce=due)
 
     active = {name for name in mesh.dim_names if mesh.dim_size(name) > 1}
-    hsdp = bool(set(mesh.fsdp.dim_names).difference(mesh.ddp.dim_names).intersection(active)) and mesh.ddp.world_size > 1
+    hsdp = (
+        bool(set(mesh.fsdp.dim_names).difference(mesh.ddp.dim_names).intersection(active)) and mesh.ddp.world_size > 1
+    )
     if hsdp:
         reduce_scatter = _due(interval, completed_microbatches, window_closed=window_closed, every_step_if_auto=True)
         return DPReductionCompletion(

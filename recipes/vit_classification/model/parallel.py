@@ -5,14 +5,7 @@ from __future__ import annotations
 import torch.nn as nn
 
 from mvp_engine.distributed.core.rules import ModuleRuleSpec, ModuleSelector
-from mvp_engine.distributed.cp.plan import CPPlanSpec
-from mvp_engine.distributed.dp._ddp_plan import DDPPlanSpec
-from mvp_engine.distributed.dp._fsdp_plan import (
-    FSDPAction,
-    FSDPPlanSpec,
-    FSDPPrefetchPlan,
-)
-from mvp_engine.distributed.tp.plan import TPPlanSpec
+from mvp_engine.distributed.dp._fsdp_plan import FSDPAction, FSDPPlanSpec
 
 
 class ViTClassificationParallelPlanProvider:

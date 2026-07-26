@@ -6,7 +6,6 @@ import warnings
 
 import torch
 
-
 SUPPORTED_REDUCE_DTYPES = frozenset({torch.float16, torch.bfloat16, torch.float32, torch.float64})
 
 

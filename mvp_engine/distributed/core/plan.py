@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from ..dp._fsdp_plan import FSDPPlan
     from ..tp.plan import TPPlan
 
+
 @dataclass(frozen=True, slots=True)
 class _MeshTopology:
     dim_names: tuple[str, ...]
@@ -126,8 +127,6 @@ class ParallelPlan:
         _validate_cp_tp_composition(self.cp, self.tp)
 
 
-
-
 def _validate_component_types(plan: ParallelPlan) -> None:
     from ..cp.plan import CPPlan
     from ..dp._ddp_plan import DDPPlan
@@ -142,9 +141,7 @@ def _validate_component_types(plan: ParallelPlan) -> None:
         raise TypeError("ParallelPlan.cp must be a genuine CPPlan or None.")
 
 
-def _validate_cp_tp_composition(
-    context_plan: "CPPlan | None", tensor_plan: "TPPlan | None"
-) -> None:
+def _validate_cp_tp_composition(context_plan: "CPPlan | None", tensor_plan: "TPPlan | None") -> None:
     if context_plan is None or tensor_plan is None:
         return
     cp_layouts = {id(module): rule.action.qkv_layout for rule in context_plan.rules for module in rule.selector.modules}

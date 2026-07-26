@@ -1,7 +1,7 @@
 """Loss accounting helpers for reusable training kits."""
 
-from .loss import LossGuard, LossKit
 from .hooks import TokenLossPlanHook
+from .loss import LossGuard, LossKit
 from .token_loss import (
     TokenLossStats,
     TokenNormedLossGuard,

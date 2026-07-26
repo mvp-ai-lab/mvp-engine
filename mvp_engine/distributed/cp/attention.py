@@ -12,7 +12,6 @@ import torch.nn.functional as F
 from ..utils import get_world_size
 from .collectives import SeqAllToAll4D
 
-
 _FLASH_ATTENTION_IMPL = "flash_attention_2"
 _NPU_ATTENTION_IMPL = "npu_fusion_attention_v2"
 _TORCH_ATTENTION_IMPLS = (
@@ -667,4 +666,3 @@ def _sdpa_backend(attn_implementation: str):
 
 
 __all__ = ["UlyssesSPAttention", "run_attention"]
-

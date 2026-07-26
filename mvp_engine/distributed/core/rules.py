@@ -82,8 +82,6 @@ class ModuleRule(Generic[RuleAction]):
         return self.selector.paths
 
 
-
-
 def bind_module_rules(
     model: nn.Module, rules: Sequence[ModuleRuleSpec[RuleAction]], *, allow_module_overlap: bool = False
 ) -> tuple[ModuleRule[RuleAction], ...]:
@@ -142,9 +140,18 @@ def _validate_expect(expect: int | Literal["one_or_more"]) -> None:
 
 _FORBIDDEN_ADDITIONAL_ARGS = frozenset(
     {
-        "mesh", "device_mesh", "process_group", "parallel_args", "rules", "additional_args",
-        "comm_hook", "register_comm_hook", "gradient_reduction", "gradient_divide_factor",
-        "reduce_op", "mixed_precision",
+        "mesh",
+        "device_mesh",
+        "process_group",
+        "parallel_args",
+        "rules",
+        "additional_args",
+        "comm_hook",
+        "register_comm_hook",
+        "gradient_reduction",
+        "gradient_divide_factor",
+        "reduce_op",
+        "mixed_precision",
     }
 )
 

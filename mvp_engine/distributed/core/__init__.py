@@ -1,6 +1,11 @@
 """Shared mesh, rule, aggregate-plan, builder, and binding contracts."""
 
-from .binding import establish_model_plan_binding, get_bound_parallel_plan, is_model_bound, verify_model_plan_binding
+from .binding import (
+    establish_model_plan_binding,
+    get_bound_parallel_plan,
+    is_model_bound,
+    verify_model_plan_binding,
+)
 from .builder import build_parallel_plan
 from .mesh import MeshRole, ParallelMesh
 from .plan import ParallelPlan

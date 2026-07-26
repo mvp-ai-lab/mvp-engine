@@ -19,20 +19,22 @@ class MinimalVLMParallelPlanProvider(ParallelPlanProvider):
 
     def build_fsdp_plan_spec(self, model: nn.Module) -> FSDPPlanSpec:
         """Return FSDP rules for Qwen3-VL decoder layers and vision blocks."""
-        return FSDPPlanSpec(rules=(
-            ModuleRuleSpec(
-                name="decoder_layers",
-                selector=ModuleSelector(module_type="Qwen3VLTextDecoderLayer"),
-                action=FSDPAction(wrap=True, precision="default"),
-                expect="one_or_more",
-            ),
-            ModuleRuleSpec(
-                name="vision_blocks",
-                selector=ModuleSelector(module_type="Qwen3VLVisionBlock"),
-                action=FSDPAction(wrap=True, precision="default"),
-                expect="one_or_more",
-            ),
-        ))
+        return FSDPPlanSpec(
+            rules=(
+                ModuleRuleSpec(
+                    name="decoder_layers",
+                    selector=ModuleSelector(module_type="Qwen3VLTextDecoderLayer"),
+                    action=FSDPAction(wrap=True, precision="default"),
+                    expect="one_or_more",
+                ),
+                ModuleRuleSpec(
+                    name="vision_blocks",
+                    selector=ModuleSelector(module_type="Qwen3VLVisionBlock"),
+                    action=FSDPAction(wrap=True, precision="default"),
+                    expect="one_or_more",
+                ),
+            )
+        )
 
 
 __all__ = ["MinimalVLMParallelPlanProvider"]

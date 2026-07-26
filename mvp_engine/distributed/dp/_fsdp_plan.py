@@ -20,11 +20,19 @@ from .dtype import resolve_reduce_dtype
 
 if TYPE_CHECKING:
     from ..core.provider import ParallelPlanProvider
+    from ..core.rules import ModuleRule, ModuleRuleSpec
 
 _CONFIG_KEYS = {
-    "gradient_reduction", "reduce_dtype", "gradient_reduction_interval", "prefetch",
-    "ddp_backend_args", "fsdp_backend_args", "additional_args",
+    "gradient_reduction",
+    "reduce_dtype",
+    "gradient_reduction_interval",
+    "prefetch",
+    "ddp_backend_args",
+    "fsdp_backend_args",
+    "additional_args",
 }
+
+
 def _build_policy(policy: Any, default_reduce_dtype: torch.dtype) -> Any:
     if policy is None:
         return MixedPrecisionPolicy(
@@ -140,8 +148,10 @@ class FSDPConfig:
         if "gradient_reduction" not in config:
             raise ValueError("data_parallel.gradient_reduction must be explicitly set to 'sum' or 'mean'.")
         return cls(
-            config["gradient_reduction"], config.get("reduce_dtype", torch.float32),
-            config.get("gradient_reduction_interval", "auto"), config.get("prefetch", False),
+            config["gradient_reduction"],
+            config.get("reduce_dtype", torch.float32),
+            config.get("gradient_reduction_interval", "auto"),
+            config.get("prefetch", False),
         )
 
 

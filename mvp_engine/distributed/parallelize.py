@@ -47,9 +47,7 @@ def parallelize_model(
     if isinstance(plan.dp, fsdp_plan.FSDPPlan):
         parallelized_model = apply_fsdp_plan(model, mesh.fsdp.mesh, plan.dp)
     else:
-        parallelized_model = apply_ddp_plan(
-            model, mesh.ddp.mesh, mesh.ddp.group, mesh.ddp.world_size, plan.dp
-        )
+        parallelized_model = apply_ddp_plan(model, mesh.ddp.mesh, mesh.ddp.group, mesh.ddp.world_size, plan.dp)
     establish_model_plan_binding(parallelized_model, plan)
     return parallelized_model, plan
 

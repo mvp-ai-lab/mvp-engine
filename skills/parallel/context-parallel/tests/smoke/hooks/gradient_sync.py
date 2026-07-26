@@ -81,9 +81,7 @@ def assert_optimizer_step_end(engine, ctx) -> None:
     assert isinstance(before, int), "The CP gradient-SUM per-step baseline was not recorded."
     after = int(getattr(engine, "_cp_smoke_grad_sum_calls", 0))
     assert bool(ctx.is_step_end), "Optimizer step must run at an accumulation boundary."
-    assert after == before, (
-        f"optimizer_step must not re-run CP/TP SUM; calls changed {before} -> {after}."
-    )
+    assert after == before, f"optimizer_step must not re-run CP/TP SUM; calls changed {before} -> {after}."
     assert_cp_parameter_grad_sum_executed(engine)
     engine._cp_smoke_grad_sum_calls_at_last_step_end = after
 

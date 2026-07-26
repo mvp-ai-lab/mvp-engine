@@ -2,16 +2,16 @@
 
 from .attention import UlyssesSPAttention, run_attention
 from .collectives import SeqAllToAll4D, all_to_all_4d
+from .cp import apply_cp_plan
 from .plan import (
+    ContextParallelConfig,
     CPAction,
     CPArgs,
     CPPlan,
     CPPlanSpec,
-    ContextParallelConfig,
     build_cp_plan,
     validate_cp_plan,
 )
-from .cp import apply_cp_plan
 
 __all__ = [
     "CPAction",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import torch
 import torch.nn as nn
 from torch.distributed.fsdp import FSDPModule, MixedPrecisionPolicy, fully_shard
 
@@ -63,8 +62,6 @@ def apply_fsdp_plan(model: nn.Module, fsdp_mesh: Any, plan: Any) -> nn.Module:
         logger.info(f"  - ✗ {class_name} ({path})")
     logger.info(f"  - ✓ {model.__class__.__name__} (entire model)")
     return model
-
-
 
 
 __all__ = ["apply_fsdp_plan"]

@@ -1,12 +1,12 @@
 """Tensor-parallel plans and runtime application."""
 
 from .plan import (
+    TensorParallelConfig,
     TPAction,
     TPArgs,
     TPPlacement,
-    TPPlanSpec,
     TPPlan,
-    TensorParallelConfig,
+    TPPlanSpec,
     build_tp_plan,
     validate_tp_plan,
 )

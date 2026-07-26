@@ -16,8 +16,7 @@ SCOPE_OR_REDUCE_NAMES = ("grad_accumulation_scope", "reduce_cp_tp_parameter_grad
 @contract_assertion(
     id="cp.gradient_sync.optimizer_order",
     checks=(
-        "grad_accumulation_scope / reduce_cp_tp_parameter_grads run on the train path; "
-        "clip precedes optimizer step."
+        "grad_accumulation_scope / reduce_cp_tp_parameter_grads run on the train path; clip precedes optimizer step."
     ),
     failure_means="CP ranks may compute correct loss but leave replicated parameter gradients incomplete.",
     repair=(
@@ -85,13 +84,10 @@ def _assert_optimizer_step_function_order(
             f"{path}: token/global gradient rescale must precede gradient clipping."
         )
     if unscale_positions and clip_positions and not rescale_positions:
-        assert max(unscale_positions) < min(clip_positions), (
-            f"{path}: AMP unscale must precede gradient clipping."
-        )
+        assert max(unscale_positions) < min(clip_positions), f"{path}: AMP unscale must precede gradient clipping."
     if clip_positions:
         assert max(clip_positions) < min(step_positions), (
-            f"{path}: gradient clipping must precede optimizer step "
-            "(CP/TP SUM already ran in grad_accumulation_scope)."
+            f"{path}: gradient clipping must precede optimizer step (CP/TP SUM already ran in grad_accumulation_scope)."
         )
 
 

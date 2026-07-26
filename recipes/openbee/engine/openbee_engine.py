@@ -33,7 +33,11 @@ from mvp_engine.kit.loss import apply_chunked_token_loss_patch
 from mvp_engine.utils.log import logger
 
 from ..configs.schema import OpenBeeConfig
-from ..model import OpenBeeParallelPlanProvider, patch_qwen3vl_conv3d, patch_qwen3vl_model_flops
+from ..model import (
+    OpenBeeParallelPlanProvider,
+    patch_qwen3vl_conv3d,
+    patch_qwen3vl_model_flops,
+)
 from ..model.packing import prepare_packed_model_inputs
 
 if TYPE_CHECKING:

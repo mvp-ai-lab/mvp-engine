@@ -6,10 +6,7 @@ from .core.mesh import MeshRole, ParallelMesh
 from .core.plan import ParallelPlan
 from .core.provider import ParallelPlanProvider
 from .dp.cadence import DPReductionCompletion
-from .grad import (
-    ParameterGradSumAction,
-    reduce_cp_tp_parameter_grads,
-)
+from .grad import ParameterGradSumAction, reduce_cp_tp_parameter_grads
 from .parallelize import parallelize_model
 
 __all__ = [

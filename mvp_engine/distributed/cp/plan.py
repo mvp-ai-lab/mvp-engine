@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import torch.nn as nn
 
-from ..core.rules import ModuleRuleSpec, bind_module_rules, freeze_additional_args, validate_bound_rules
+from ..core.rules import (
+    ModuleRuleSpec,
+    bind_module_rules,
+    freeze_additional_args,
+    validate_bound_rules,
+)
 from ..grad.plan import (
     BoundParameterGradSum,
     ParameterGradSumAction,
@@ -114,9 +119,7 @@ class ContextParallelConfig:
         )
 
 
-def build_cp_plan(
-    model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider"
-) -> CPPlan:
+def build_cp_plan(model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider") -> CPPlan:
     """Build the context-parallel plan.
 
     CP activation is owned by the caller (``build_parallel_plan``), which only
@@ -139,9 +142,7 @@ def validate_cp_plan(cp_mesh: Any, plan: CPPlan) -> None:
     if cp_mesh is None:
         raise RuntimeError("CPPlan requires a concrete context DeviceMesh.")
     validate_bound_rules(plan.rules, "CPPlan.rules")
-    validate_bound_parameter_grad_sums(
-        plan.parameter_grad_sums, name="CPPlan.parameter_grad_sums", owner="context"
-    )
+    validate_bound_parameter_grad_sums(plan.parameter_grad_sums, name="CPPlan.parameter_grad_sums", owner="context")
     if plan.parallel_args.implementation != "ulysses":
         raise NotImplementedError(f"Unsupported context parallel implementation {plan.parallel_args.implementation!r}.")
     if plan.parallel_args.attn_implementation not in {"sdpa", "flash_attention_2"}:

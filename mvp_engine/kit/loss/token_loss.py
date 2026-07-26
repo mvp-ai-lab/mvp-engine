@@ -82,9 +82,7 @@ class TokenNormedLossGuard(LossGuard):
 
 def _statistics_group(parallel_mesh: ParallelMesh) -> dist.ProcessGroup | None:
     """Return the group that owns distinct token statistics."""
-    dim_names = tuple(
-        name for name in parallel_mesh.dim_names if name != "tensor" and parallel_mesh.dim_size(name) > 1
-    )
+    dim_names = tuple(name for name in parallel_mesh.dim_names if name != "tensor" and parallel_mesh.dim_size(name) > 1)
     if not dim_names:
         return None
     mesh = parallel_mesh.device_mesh[dim_names[0]]

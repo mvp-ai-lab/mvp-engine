@@ -11,7 +11,7 @@ import time
 from abc import ABC, abstractmethod
 from os import PathLike
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Type, Union
+from typing import Any, ClassVar, Type, Union
 
 import torch
 from accelerate.utils import set_seed

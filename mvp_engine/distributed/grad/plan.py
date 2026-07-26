@@ -148,9 +148,7 @@ def bind_parameter_grad_sums(
                 parameter = parameters.get(path)
                 # Exact match only: no wildcards, no best-effort guessing.
                 if parameter is None:
-                    raise ValueError(
-                        f"Gradient SUM path {relative_path!r} does not resolve under {module_path!r}."
-                    )
+                    raise ValueError(f"Gradient SUM path {relative_path!r} does not resolve under {module_path!r}.")
                 # Frozen parameters never produce grads; a SUM rule is invalid.
                 if not parameter.requires_grad:
                     raise ValueError(f"Frozen parameter cannot have a gradient SUM rule: {path!r}.")

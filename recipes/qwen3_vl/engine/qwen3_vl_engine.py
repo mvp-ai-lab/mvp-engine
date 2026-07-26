@@ -31,7 +31,11 @@ from mvp_engine.kit.loss import apply_chunked_token_loss_patch
 from mvp_engine.utils.log import logger
 
 from ..configs.schema import Qwen3VLConfig
-from ..model import Qwen3VLParallelPlanProvider, patch_qwen3vl_conv3d, patch_qwen3vl_model_flops
+from ..model import (
+    Qwen3VLParallelPlanProvider,
+    patch_qwen3vl_conv3d,
+    patch_qwen3vl_model_flops,
+)
 from ..model.packing import prepare_packed_model_inputs
 
 if TYPE_CHECKING:

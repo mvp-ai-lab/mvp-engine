@@ -1,10 +1,10 @@
 """Data-parallel plans, cadence, and runtime application."""
 
 from ._ddp_plan import (
+    DataParallelConfig,
     DDPArgs,
     DDPPlan,
     DDPPlanSpec,
-    DataParallelConfig,
     GradientReduction,
     GradientReductionInterval,
     build_ddp_plan,
@@ -15,15 +15,15 @@ from ._fsdp_plan import (
     FSDPAction,
     FSDPArgs,
     FSDPConfig,
-    FSDPPrefetchPlan,
     FSDPPlan,
     FSDPPlanSpec,
+    FSDPPrefetchPlan,
     build_fsdp_plan,
     validate_fsdp_plan,
 )
 from .cadence import DPReductionCompletion, reduction_completion
-from .dtype import resolve_reduce_dtype
 from .ddp import apply_ddp_plan, register_ddp_sum_hook
+from .dtype import resolve_reduce_dtype
 from .fsdp import apply_fsdp_plan
 
 __all__ = [

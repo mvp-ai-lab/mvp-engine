@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 
 import torch.nn as nn
 
-from ..core.rules import ModuleRuleSpec, bind_module_rules, freeze_additional_args, validate_bound_rules
+from ..core.rules import (
+    ModuleRuleSpec,
+    bind_module_rules,
+    freeze_additional_args,
+    validate_bound_rules,
+)
 from ..grad.plan import (
     BoundParameterGradSum,
     ParameterGradSumAction,
@@ -128,9 +133,7 @@ class TensorParallelConfig:
         return cls(sequence_parallel, freeze_additional_args(additional))
 
 
-def build_tp_plan(
-    model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider"
-) -> TPPlan:
+def build_tp_plan(model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider") -> TPPlan:
     """Build the tensor-parallel plan.
 
     TP activation is owned by the caller (``build_parallel_plan``), which only
@@ -181,9 +184,7 @@ def validate_tp_plan(tp_mesh: Any, plan: TPPlan) -> None:
                         f"TP {placement.style} placement {placement.name!r} under {path!r} requires nn.Linear."
                     )
                 if placement.style == "sequence" and not isinstance(target, nn.LayerNorm):
-                    raise TypeError(
-                        f"TP sequence placement {placement.name!r} under {path!r} requires nn.LayerNorm."
-                    )
+                    raise TypeError(f"TP sequence placement {placement.name!r} under {path!r} requires nn.LayerNorm.")
                 if placement.style == "sequence" and not plan.parallel_args.sequence_parallel:
                     raise ValueError("Sequence TP placement requires sequence_parallel=True.")
 

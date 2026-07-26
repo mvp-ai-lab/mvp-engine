@@ -7,7 +7,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from .attention import UlyssesSPAttention, _HF_QKV_LAYOUT, _NATIVE_QKV_LAYOUT
+from .attention import _HF_QKV_LAYOUT, _NATIVE_QKV_LAYOUT, UlyssesSPAttention
 
 
 def apply_cp_plan(model: nn.Module, cp_mesh: Any, plan: Any) -> nn.Module:
