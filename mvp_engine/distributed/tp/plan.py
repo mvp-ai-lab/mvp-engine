@@ -104,34 +104,39 @@ class TPPlan:
 
 @dataclass(frozen=True, slots=True)
 class TensorParallelConfig:
-    """Validated tensor-parallel input configuration."""
+    """Validated tensor-parallel input configuration.
 
-    enabled: bool = False
+    TP activation is decided solely by the resolved ``ParallelMesh`` (tensor
+    dimension size > 1), so this config carries only plan semantics and the
+    provider-facing ``additional_args`` surface.
+    """
+
     sequence_parallel: bool = False
     additional_args: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "TensorParallelConfig":
-        unknown = set(config).difference({"enabled", "sequence_parallel", "additional_args"})
+        unknown = set(config).difference({"sequence_parallel", "additional_args"})
         if unknown:
             raise ValueError(f"Unsupported tensor_parallel keys: {sorted(unknown)}.")
-        enabled = config.get("enabled", False)
         sequence_parallel = config.get("sequence_parallel", False)
-        if not isinstance(enabled, bool) or not isinstance(sequence_parallel, bool):
-            raise TypeError("tensor_parallel.enabled and tensor_parallel.sequence_parallel must be bool.")
+        if not isinstance(sequence_parallel, bool):
+            raise TypeError("tensor_parallel.sequence_parallel must be bool.")
         additional = config.get("additional_args", {})
         if isinstance(additional, Mapping) and "sequence_parallel" in additional:
             raise ValueError("tensor_parallel.additional_args cannot override plan-owned fields.")
-        return cls(enabled, sequence_parallel, freeze_additional_args(additional))
+        return cls(sequence_parallel, freeze_additional_args(additional))
 
 
 def build_tp_plan(
     model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider"
-) -> TPPlan | None:
-    """Build the tensor-parallel plan when explicitly enabled."""
+) -> TPPlan:
+    """Build the tensor-parallel plan.
+
+    TP activation is owned by the caller (``build_parallel_plan``), which only
+    invokes this builder when the resolved tensor mesh dimension is active.
+    """
     component_config = TensorParallelConfig.from_config(config)
-    if not component_config.enabled:
-        return None
     spec = provider.build_tp_plan_spec(model)
     if not isinstance(spec, TPPlanSpec):
         raise TypeError("ParallelPlanProvider.build_tp_plan_spec must return TPPlanSpec.")
@@ -157,8 +162,6 @@ def validate_tp_plan(tp_mesh: Any, plan: TPPlan) -> None:
     validate_bound_parameter_grad_sums(
         plan.parameter_grad_sums, name="TPPlan.parameter_grad_sums", owner="tensor_sequence"
     )
-    if plan.additional_args:
-        raise ValueError("Tensor parallel backend does not support additional_args.")
     claimed: set[int] = set()
     for rule in plan.rules:
         if not isinstance(rule.action, TPAction):

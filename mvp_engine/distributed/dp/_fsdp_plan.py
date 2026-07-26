@@ -21,7 +21,10 @@ from .dtype import resolve_reduce_dtype
 if TYPE_CHECKING:
     from ..core.provider import ParallelPlanProvider
 
-_CONFIG_KEYS = {"gradient_reduction", "reduce_dtype", "gradient_reduction_interval", "fsdp_prefetch", "additional_args"}
+_CONFIG_KEYS = {
+    "gradient_reduction", "reduce_dtype", "gradient_reduction_interval", "prefetch",
+    "ddp_backend_args", "fsdp_backend_args", "additional_args",
+}
 def _build_policy(policy: Any, default_reduce_dtype: torch.dtype) -> Any:
     if policy is None:
         return MixedPrecisionPolicy(
@@ -128,7 +131,7 @@ class FSDPConfig:
     def __post_init__(self) -> None:
         validate_gradient_reduction(self.gradient_reduction, self.gradient_reduction_interval)
         if not isinstance(self.prefetch, bool):
-            raise TypeError("data_parallel.fsdp_prefetch must be bool.")
+            raise TypeError("data_parallel.prefetch must be bool.")
         object.__setattr__(self, "reduce_dtype", resolve_reduce_dtype(self.reduce_dtype))
 
     @classmethod
@@ -138,16 +141,23 @@ class FSDPConfig:
             raise ValueError("data_parallel.gradient_reduction must be explicitly set to 'sum' or 'mean'.")
         return cls(
             config["gradient_reduction"], config.get("reduce_dtype", torch.float32),
-            config.get("gradient_reduction_interval", "auto"), config.get("fsdp_prefetch", False),
+            config.get("gradient_reduction_interval", "auto"), config.get("prefetch", False),
         )
 
 
 @dataclass(frozen=True, slots=True)
 class FSDPPlan:
-    """Resolved FSDP2/HSDP component."""
+    """Resolved FSDP2/HSDP component.
+
+    ``backend_args`` holds PyTorch ``fully_shard`` kwargs (keys must match the
+    PyTorch API; e.g. ``reshard_after_forward``, ``mp_policy``,
+    ``offload_policy``). ``additional_args`` is an opaque provider-facing
+    mapping that is never forwarded to the PyTorch runtime.
+    """
 
     parallel_args: FSDPArgs
     rules: tuple["ModuleRule[FSDPAction]", ...] = ()
+    backend_args: Mapping[str, Any] = field(default_factory=dict)
     additional_args: Mapping[str, Any] = field(default_factory=dict)
     prefetch: FSDPPrefetchPlan | None = field(default=None, repr=False, compare=False)
     backend: Literal["fsdp2"] = field(default="fsdp2", init=False)
@@ -159,6 +169,7 @@ class FSDPPlan:
         if self.prefetch is not None and not isinstance(self.prefetch, FSDPPrefetchPlan):
             raise TypeError("FSDPPlan.prefetch must be an FSDPPrefetchPlan.")
         object.__setattr__(self, "rules", rules)
+        object.__setattr__(self, "backend_args", freeze_additional_args(self.backend_args))
         object.__setattr__(self, "additional_args", freeze_additional_args(self.additional_args))
 
     @property
@@ -178,6 +189,7 @@ def build_fsdp_plan(model: nn.Module, config: Mapping[str, Any], provider: "Para
     """Build the FSDP component plan from FSDP configuration input."""
     _validate_config_keys(config)
     component_config = FSDPConfig.from_config(config)
+    backend_args = freeze_additional_args(config.get("fsdp_backend_args", {}))
     additional_args = freeze_additional_args(config.get("additional_args", {}))
     spec = provider.build_fsdp_plan_spec(model)
     if not isinstance(spec, FSDPPlanSpec):
@@ -196,6 +208,7 @@ def build_fsdp_plan(model: nn.Module, config: Mapping[str, Any], provider: "Para
             component_config.gradient_reduction_interval,
         ),
         bind_module_rules(model, spec.rules),
+        backend_args,
         additional_args,
         prefetch,
     )
@@ -214,16 +227,16 @@ def _validate_fsdp_backend(plan: FSDPPlan) -> None:
             raise RuntimeError("Installed FSDP2 backend cannot force SUM communication reduction.")
         if not callable(getattr(FSDPModule, "set_gradient_divide_factor", None)):
             raise RuntimeError("Installed FSDP2 backend cannot configure gradient divide factors.")
-    unsupported = set(plan.additional_args).difference({"mp_policy", "reshard_after_forward"})
+    unsupported = set(plan.backend_args).difference({"reshard_after_forward", "mp_policy", "offload_policy"})
     if unsupported:
-        raise ValueError(f"Unsupported FSDP additional_args: {sorted(unsupported)}.")
-    reshard_after_forward = plan.additional_args.get("reshard_after_forward", True)
+        raise ValueError(f"Unsupported FSDP backend_args: {sorted(unsupported)}.")
+    reshard_after_forward = plan.backend_args.get("reshard_after_forward", True)
     if isinstance(reshard_after_forward, bool) or not isinstance(reshard_after_forward, int):
         if not isinstance(reshard_after_forward, bool):
             raise TypeError("FSDP reshard_after_forward must be bool or a positive integer.")
     elif reshard_after_forward < 1:
         raise ValueError("FSDP reshard_after_forward integer must be positive.")
-    _build_policy(plan.additional_args.get("mp_policy"), plan.reduce_dtype)
+    _build_policy(plan.backend_args.get("mp_policy"), plan.reduce_dtype)
 
 
 def validate_fsdp_plan(fsdp_mesh: Any, plan: FSDPPlan) -> None:

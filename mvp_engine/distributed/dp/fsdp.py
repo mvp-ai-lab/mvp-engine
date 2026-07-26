@@ -15,7 +15,7 @@ from . import _fsdp_plan as fsdp_plan
 
 def apply_fsdp_plan(model: nn.Module, fsdp_mesh: Any, plan: Any) -> nn.Module:
     """Apply bound FSDP child/root actions and configure resulting parameter groups."""
-    kwargs = dict(plan.additional_args)
+    kwargs = dict(plan.backend_args)
     kwargs["mesh"] = fsdp_mesh
     kwargs.setdefault("reshard_after_forward", True)
     root_policy = fsdp_plan._build_policy(kwargs.get("mp_policy"), plan.reduce_dtype)

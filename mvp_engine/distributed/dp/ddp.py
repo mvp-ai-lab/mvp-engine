@@ -15,7 +15,7 @@ def apply_ddp_plan(model: nn.Module, ddp_mesh: Any, ddp_group: Any, ddp_world_si
         return model
     from torch.nn.parallel import DistributedDataParallel
 
-    kwargs = dict(plan.additional_args)
+    kwargs = dict(plan.backend_args)
     kwargs["device_mesh"] = ddp_mesh
     if plan.gradient_reduction == "mean":
         from torch.nn.parallel.distributed import _MixedPrecision

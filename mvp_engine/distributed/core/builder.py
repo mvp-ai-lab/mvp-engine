@@ -15,7 +15,12 @@ from .provider import ParallelPlanProvider
 def build_parallel_plan(
     model: nn.Module, mesh: ParallelMesh, config: Mapping[str, Any], provider: ParallelPlanProvider
 ) -> ParallelPlan:
-    """Delegate component plan construction and aggregate the resulting plans."""
+    """Delegate component plan construction and aggregate the resulting plans.
+
+    TP/CP activation is decided solely by the resolved ``ParallelMesh``: a
+    component plan is built only when its mesh dimension has resolved size > 1
+    (the mesh resolves YAML ``-1`` against the runtime world size).
+    """
     if not isinstance(model, nn.Module) or not isinstance(mesh, ParallelMesh) or not isinstance(config, Mapping):
         raise TypeError("build_parallel_plan requires a module, ParallelMesh, and mapping config.")
     data_config = config["data_parallel"]
@@ -35,11 +40,14 @@ def build_parallel_plan(
 
         dp_plan = build_ddp_plan(model, data_config, provider)
 
+    tp_plan = build_tp_plan(model, tensor_config, provider) if mesh.dim_size("tensor") > 1 else None
+    cp_plan = build_cp_plan(model, context_config, provider) if mesh.dim_size("context") > 1 else None
+
     return ParallelPlan(
         mesh,
         dp_plan,
-        build_tp_plan(model, tensor_config, provider),
-        build_cp_plan(model, context_config, provider),
+        tp_plan,
+        cp_plan,
     )
 
 

@@ -88,26 +88,26 @@ class CPPlan:
 
 @dataclass(frozen=True, slots=True)
 class ContextParallelConfig:
-    """Validated context-parallel input configuration."""
+    """Validated context-parallel input configuration.
 
-    enabled: bool = False
+    CP activation is decided solely by the resolved ``ParallelMesh`` (context
+    dimension size > 1), so this config carries only plan semantics and the
+    provider-facing ``additional_args`` surface.
+    """
+
     implementation: str = "ulysses"
     attn_implementation: str = "flash_attention_2"
     additional_args: Mapping[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "ContextParallelConfig":
-        unknown = set(config).difference({"enabled", "implementation", "attn_implementation", "additional_args"})
+        unknown = set(config).difference({"implementation", "attn_implementation", "additional_args"})
         if unknown:
             raise ValueError(f"Unsupported context_parallel keys: {sorted(unknown)}.")
-        enabled = config.get("enabled", False)
-        if not isinstance(enabled, bool):
-            raise TypeError("context_parallel.enabled must be bool.")
         additional = config.get("additional_args", {})
         if isinstance(additional, Mapping) and {"implementation", "attn_implementation"}.intersection(additional):
             raise ValueError("context_parallel.additional_args cannot override plan-owned fields.")
         return cls(
-            enabled,
             config.get("implementation", "ulysses"),
             config.get("attn_implementation", "flash_attention_2"),
             freeze_additional_args(additional),
@@ -116,11 +116,13 @@ class ContextParallelConfig:
 
 def build_cp_plan(
     model: nn.Module, config: Mapping[str, Any], provider: "ParallelPlanProvider"
-) -> CPPlan | None:
-    """Build the context-parallel plan when explicitly enabled."""
+) -> CPPlan:
+    """Build the context-parallel plan.
+
+    CP activation is owned by the caller (``build_parallel_plan``), which only
+    invokes this builder when the resolved context mesh dimension is active.
+    """
     component_config = ContextParallelConfig.from_config(config)
-    if not component_config.enabled:
-        return None
     spec = provider.build_cp_plan_spec(model)
     if not isinstance(spec, CPPlanSpec):
         raise TypeError("ParallelPlanProvider.build_cp_plan_spec must return CPPlanSpec.")
@@ -140,8 +142,6 @@ def validate_cp_plan(cp_mesh: Any, plan: CPPlan) -> None:
     validate_bound_parameter_grad_sums(
         plan.parameter_grad_sums, name="CPPlan.parameter_grad_sums", owner="context"
     )
-    if plan.additional_args:
-        raise ValueError("Context parallel backend does not support additional_args.")
     if plan.parallel_args.implementation != "ulysses":
         raise NotImplementedError(f"Unsupported context parallel implementation {plan.parallel_args.implementation!r}.")
     if plan.parallel_args.attn_implementation not in {"sdpa", "flash_attention_2"}:

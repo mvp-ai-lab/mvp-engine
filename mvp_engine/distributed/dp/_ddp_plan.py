@@ -20,7 +20,10 @@ if TYPE_CHECKING:
 GradientReduction = Literal["sum", "mean"]
 GradientReductionInterval = Literal["auto", "window"] | int
 
-_CONFIG_KEYS = {"gradient_reduction", "reduce_dtype", "gradient_reduction_interval", "fsdp_prefetch", "additional_args"}
+_CONFIG_KEYS = {
+    "gradient_reduction", "reduce_dtype", "gradient_reduction_interval", "prefetch",
+    "ddp_backend_args", "fsdp_backend_args", "additional_args",
+}
 def validate_gradient_reduction(reduction: GradientReduction, interval: GradientReductionInterval) -> None:
     """Validate data-parallel reduction semantics."""
     if reduction not in ("sum", "mean"):
@@ -35,11 +38,11 @@ def _validate_ddp_backend(plan: Any) -> None:
     from torch.nn.parallel import DistributedDataParallel
 
     parameters = inspect.signature(DistributedDataParallel).parameters
-    unsupported = set(plan.additional_args).difference(parameters)
+    unsupported = set(plan.backend_args).difference(parameters)
     if unsupported:
-        raise ValueError(f"Unsupported DDP additional_args: {sorted(unsupported)}.")
-    if any(isinstance(value, Mapping) for value in plan.additional_args.values()):
-        raise ValueError("DDP additional_args do not support nested policy mappings.")
+        raise ValueError(f"Unsupported DDP backend_args: {sorted(unsupported)}.")
+    if any(isinstance(value, Mapping) for value in plan.backend_args.values()):
+        raise ValueError("DDP backend_args do not support nested policy mappings.")
     if plan.gradient_reduction == "mean":
         if "mixed_precision" not in parameters:
             raise RuntimeError("Installed DDP cannot provide native mean reduction.")
@@ -57,12 +60,12 @@ class DataParallelConfig:
     gradient_reduction: GradientReduction
     reduce_dtype: torch.dtype = torch.float32
     gradient_reduction_interval: GradientReductionInterval = "auto"
-    fsdp_prefetch: bool = False
+    prefetch: bool = False
 
     def __post_init__(self) -> None:
         validate_gradient_reduction(self.gradient_reduction, self.gradient_reduction_interval)
-        if not isinstance(self.fsdp_prefetch, bool):
-            raise TypeError("data_parallel.fsdp_prefetch must be bool.")
+        if not isinstance(self.prefetch, bool):
+            raise TypeError("data_parallel.prefetch must be bool.")
         object.__setattr__(self, "reduce_dtype", resolve_reduce_dtype(self.reduce_dtype))
 
     @classmethod
@@ -72,7 +75,7 @@ class DataParallelConfig:
             raise ValueError("data_parallel.gradient_reduction must be explicitly set to 'sum' or 'mean'.")
         return cls(
             config["gradient_reduction"], config.get("reduce_dtype", torch.float32),
-            config.get("gradient_reduction_interval", "auto"), config.get("fsdp_prefetch", False),
+            config.get("gradient_reduction_interval", "auto"), config.get("prefetch", False),
         )
 
 
@@ -108,10 +111,16 @@ class DDPArgs:
 
 @dataclass(frozen=True, slots=True)
 class DDPPlan:
-    """Resolved DDP component."""
+    """Resolved DDP component.
+
+    ``backend_args`` holds PyTorch ``DistributedDataParallel`` kwargs (keys must
+    match the PyTorch API). ``additional_args`` is an opaque provider-facing
+    mapping that is never forwarded to the PyTorch runtime.
+    """
 
     parallel_args: DDPArgs
     rules: tuple["ModuleRule[Any]", ...] = ()
+    backend_args: Mapping[str, Any] = field(default_factory=dict)
     additional_args: Mapping[str, Any] = field(default_factory=dict)
     backend: Literal["ddp"] = field(default="ddp", init=False)
 
@@ -120,6 +129,7 @@ class DDPPlan:
         object.__setattr__(self, "rules", rules)
         if rules:
             raise ValueError("DDPPlan rules must be empty.")
+        object.__setattr__(self, "backend_args", freeze_additional_args(self.backend_args))
         object.__setattr__(self, "additional_args", freeze_additional_args(self.additional_args))
 
     @property
@@ -139,6 +149,7 @@ def build_ddp_plan(model: nn.Module, config: Mapping[str, Any], provider: "Paral
     """Build the DDP component plan from DDP configuration input."""
     _validate_config_keys(config)
     component_config = DataParallelConfig.from_config(config)
+    backend_args = freeze_additional_args(config.get("ddp_backend_args", {}))
     additional_args = freeze_additional_args(config.get("additional_args", {}))
     spec = provider.build_ddp_plan_spec(model)
     if not isinstance(spec, DDPPlanSpec):
@@ -151,6 +162,7 @@ def build_ddp_plan(model: nn.Module, config: Mapping[str, Any], provider: "Paral
             component_config.reduce_dtype,
             component_config.gradient_reduction_interval,
         ),
+        backend_args=backend_args,
         additional_args=additional_args,
     )
 
