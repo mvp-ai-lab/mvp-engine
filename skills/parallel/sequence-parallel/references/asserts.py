@@ -72,9 +72,7 @@ def test_config_structure(config) -> None:
     # sequence_parallel lives on the plan config dict, not mesh YAML. When smoke enables SP,
     # mesh must still satisfy TP/SP + FSDP co-requirements.
     if config.parallel.mesh.tensor > 1 or config.parallel.mesh.tensor == -1:
-        assert config.parallel.mesh.shard != 1, (
-            "This repo requires FSDP2 shard > 1 when tensor mesh is active for SP."
-        )
+        assert config.parallel.mesh.shard != 1, "This repo requires FSDP2 shard > 1 when tensor mesh is active for SP."
 
 
 def test_engine_structure(engine_class: type) -> None:
