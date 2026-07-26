@@ -48,8 +48,8 @@ def test_file_structure(recipe_root: Path) -> None:
     assert "_fsdp2_prefetching_configured" in recipe_source, (
         "FSDPPrefetchPlan.apply must be idempotent (for example via _fsdp2_prefetching_configured)."
     )
-    assert "fsdp_prefetch" in recipe_source, (
-        "Recipe must enable data_parallel.fsdp_prefetch in the plan config passed to parallelize_model."
+    assert "prefetch" in recipe_source, (
+        "Recipe must enable data_parallel.prefetch in the plan config passed to parallelize_model."
     )
 
 
@@ -72,8 +72,8 @@ def test_engine_structure(engine_class: type) -> None:
         "prepare_model must call parallelize_model(...) so the FSDP2 runtime can apply the prefetch plan."
     )
     assert "provider" in source, "prepare_model must pass provider=... into parallelize_model(...)."
-    assert "fsdp_prefetch" in source or "data_parallel" in source or "provider" in source, (
-        "prepare_model must wire data_parallel.fsdp_prefetch plan config (or equivalent provider path)."
+    assert "prefetch" in source or "data_parallel" in source or "provider" in source, (
+        "prepare_model must wire data_parallel.prefetch plan config (or equivalent provider path)."
     )
 
 

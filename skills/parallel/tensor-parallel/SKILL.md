@@ -15,7 +15,8 @@ Add tensor parallelism without changing model math:
 - express TP with `TPPlanSpec` / `ModuleRuleSpec` / `TPAction` / `TPPlacement`;
 - attach optional per-action `postprocess` only when sharding changes module-local
   runtime metadata;
-- enable TP with `tensor_parallel.enabled` when `parallel.mesh.tensor > 1`;
+- TP is activated by the resolved `ParallelMesh` (`parallel.mesh.tensor > 1`);
+  there is no `tensor_parallel.enabled` flag;
 - call `parallelize_model(model, mesh, config, provider)` and return
   `(model, ParallelPlan)` from `prepare_model()`.
 
@@ -24,7 +25,8 @@ The repo runtime contract is fixed:
 1. `mvp_engine/distributed/parallelize.py` builds a bound plan via
    `ParallelPlanProvider`, then applies CP → TP → DP.
 2. `mvp_engine/distributed/tp/plan.py` builds `TPPlan` from
-   `provider.build_tp_plan_spec(model)` when `tensor_parallel.enabled` is true.
+   `provider.build_tp_plan_spec(model)` when the resolved tensor mesh dimension
+   is greater than one.
 3. `mvp_engine/distributed/tp/tp.py` applies placements with
    `parallelize_module(...)`, then runs each action's optional `postprocess`.
 
@@ -124,17 +126,15 @@ from mvp_engine.distributed import ParallelPlan, parallelize_model
 
 def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
     model = ...
-    tensor_active = self.parallel_mesh.tp.active
     return parallelize_model(
         model,
         self.parallel_mesh,
         {
             "data_parallel": {
                 "gradient_reduction": "sum",  # or "mean"; required
-                # "additional_args": {"mp_policy": ..., "reshard_after_forward": ...},
+                # "fsdp_backend_args": {"mp_policy": ..., "reshard_after_forward": ...},
             },
             "tensor_parallel": {
-                "enabled": tensor_active,
                 "sequence_parallel": False,
             },
         },
@@ -197,7 +197,8 @@ Review the modified recipe without running tests:
 - a real `ParallelPlanProvider` supplies `build_tp_plan_spec`;
 - `prepare_model` calls `parallelize_model(..., provider=...)` and returns
   `(model, plan)`;
-- `tensor_parallel.enabled` matches an active tensor mesh;
+- an active tensor mesh (`parallel.mesh.tensor > 1`) resolves to a built
+  `TPPlan`;
 - selectors resolve to the intended modules; placement names are direct children;
 - plan styles are valid and match expansion/merge semantics;
 - postprocess callables, if present, are idempotent and mutate only local

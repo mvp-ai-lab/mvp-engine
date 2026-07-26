@@ -36,9 +36,12 @@ Those belong in the mechanism files.
   logical sample identities match inside every context group.
 - Keep mesh order as `replicate / shard / context / tensor`; PyTorch TP needs
   `tensor` to be innermost.
-- CP is not compatible with `tp.builtin_sequence_parallel=true`.
-- Active context mesh requires a built `CPPlan` (`context_parallel.enabled` plus
-  provider `CPPlanSpec` rules). Mesh size alone is not enough.
+- CP activation is decided solely by the resolved `ParallelMesh` (context
+  dimension size > 1). When the context mesh is active, `parallelize_model`
+  builds a `CPPlan` from the provider `CPPlanSpec` rules; mesh size alone drives
+  activation, so YAML `-1` resolving to 1 correctly stays inactive.
+- Sequence TP placements on BHSD CP modules are rejected by aggregate plan
+  validation; prefer BSHD when composing CP with sequence TP.
 
 ## Attention Runtime Contract
 

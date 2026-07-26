@@ -5,17 +5,15 @@ from typing import TypedDict
 import torch
 from torch.utils.data import DataLoader, DistributedSampler
 
-from mvp_engine.distributed.parallelize import parallelize_model
-from mvp_engine.distributed.utils import is_main_process
+from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import OptimKit
 from mvp_engine.utils.log import logger
-from mvp_engine.utils.misc import calculate_model_size
 
 from ..configs.schema import ViTClassificationConfig
 from ..dataset import build_dataset
 from ..dataset.sampler import InfiniteDistributedSampler
-from ..model import build_vit_model
+from ..model import ViTClassificationParallelPlanProvider, build_vit_model
 
 
 class TrainBatch(TypedDict):
@@ -67,23 +65,13 @@ class ViTClassificationEngine(Engine):
             persistent_workers=int(self.config.data.num_workers) > 0,
         )
 
-    def prepare_model(self) -> torch.nn.Module:
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
         """Build and parallelize the ViT classifier."""
         model = build_vit_model(self.config.model).to(self.device)
         logger.info(f" - Model name: {model.__class__.__name__}")
 
-        parallelized_model = parallelize_model(
-            model,
-            parallel_mesh=self.parallel_mesh,
-            backend_kwargs=self.config.parallel.backend_kwargs.model_dump(),
-        )
-
-        if is_main_process():
-            model_size, trainable_size = calculate_model_size(parallelized_model)
-            logger.info(f" - Model size: {model_size / 1e9:.4f} B")
-            logger.info(f" - Trainable model size: {trainable_size / 1e9:.4f} B")
-
-        return parallelized_model
+        provider = ViTClassificationParallelPlanProvider()
+        return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Build the AdamW optimizer used by the recipe."""

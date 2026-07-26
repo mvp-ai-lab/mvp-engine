@@ -2,46 +2,51 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
-
 import torch.nn as nn
 
-if TYPE_CHECKING:
-    from ..cp.plan import CPPlanSpec
-    from ..dp._ddp_plan import DDPPlanSpec
-    from ..dp._fsdp_plan import FSDPPrefetchPlan, FSDPPlanSpec
-    from ..tp.plan import TPPlanSpec
 
+class ParallelPlanProvider:
+    """Base class for recipe plan providers.
 
-@runtime_checkable
-class ParallelPlanProvider(Protocol):
-    """Provide all component intent and optional FSDP prefetch plans explicitly."""
+    Each ``build_*`` method returns an empty component spec by default.
+    Subclasses override only the methods for the parallel modes they actually
+    support; unsupported modes never run because the resolved mesh keeps the
+    corresponding dimension at 1.
+    """
 
-    def build_ddp_plan_spec(self, model: nn.Module) -> "DDPPlanSpec":
+    def build_ddp_plan_spec(self, model: nn.Module):
         """Return the DDP rule specification for ``model``."""
-        ...
+        from ..dp._ddp_plan import DDPPlanSpec
 
-    def build_fsdp_plan_spec(self, model: nn.Module) -> "FSDPPlanSpec":
+        return DDPPlanSpec()
+
+    def build_fsdp_plan_spec(self, model: nn.Module):
         """Return the FSDP rule specification for ``model``."""
-        ...
+        from ..dp._fsdp_plan import FSDPPlanSpec
 
-    def build_tp_plan_spec(self, model: nn.Module) -> "TPPlanSpec":
+        return FSDPPlanSpec()
+
+    def build_tp_plan_spec(self, model: nn.Module):
         """Return the TP rule specification for ``model``."""
-        ...
+        from ..tp.plan import TPPlanSpec
 
-    def build_cp_plan_spec(self, model: nn.Module) -> "CPPlanSpec":
+        return TPPlanSpec()
+
+    def build_cp_plan_spec(self, model: nn.Module):
         """Return the CP rule specification for ``model``."""
-        ...
+        from ..cp.plan import CPPlanSpec
 
-    def build_fsdp_prefetch_plan(self, model: nn.Module) -> "FSDPPrefetchPlan | None":
+        return CPPlanSpec()
+
+    def build_fsdp_prefetch_plan(self, model: nn.Module):
         """Return the typed FSDP prefetch plan, when one is supported."""
-        ...
+        return None
 
 
 def require_parallel_plan_provider(provider: object) -> ParallelPlanProvider:
     """Validate and return an explicitly supplied plan provider."""
     if not isinstance(provider, ParallelPlanProvider):
-        raise TypeError("provider must implement ParallelPlanProvider.")
+        raise TypeError("provider must be a ParallelPlanProvider subclass.")
     return provider
 
 

@@ -17,7 +17,6 @@ Enable TP in the plan config passed to `parallelize_model(...)`:
 {
     "data_parallel": {"gradient_reduction": "sum"},  # or "mean"
     "tensor_parallel": {
-        "enabled": True,  # when parallel.mesh.tensor > 1
         "sequence_parallel": False,
     },
 }
@@ -173,8 +172,8 @@ Rules:
 - Attention head counts and any grouped-query KV head counts must be divisible
   by TP size unless the recipe has a specialized sharding strategy.
 - Preserve global batch semantics when changing `replicate`.
-- Plan config `tensor_parallel.enabled` must be true when the tensor mesh is
-  active.
+- TP is activated solely by the resolved `ParallelMesh` (tensor dimension size
+  > 1); there is no `tensor_parallel.enabled` flag.
 
 ## Data-Loading Rules
 

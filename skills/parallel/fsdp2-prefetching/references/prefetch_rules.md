@@ -6,7 +6,7 @@ plan provider.
 ## Runtime Contract
 
 `mvp_engine/distributed/dp/_fsdp_plan.py` builds an `FSDPPlan`. When
-`data_parallel.fsdp_prefetch` is true, it calls:
+`data_parallel.prefetch` is true, it calls:
 
 ```python
 provider.build_fsdp_prefetch_plan(model)  # -> FSDPPrefetchPlan
@@ -50,12 +50,12 @@ Enable in the plan config passed to `parallelize_model`:
 {
     "data_parallel": {
         "gradient_reduction": "sum",  # or "mean"
-        "fsdp_prefetch": True,
+        "prefetch": True,
     },
 }
 ```
 
-When `fsdp_prefetch=true`, `build_fsdp_prefetch_plan` must return an
+When `prefetch=true`, `build_fsdp_prefetch_plan` must return an
 `FSDPPrefetchPlan` (not `None`).
 
 ## Edge Rules

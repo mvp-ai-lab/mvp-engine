@@ -19,6 +19,19 @@ parallel:
     replicate: -1
     shard: 8
     tensor: 1
+  data_parallel:
+    gradient_reduction: sum
+    reduce_dtype: float32
+    gradient_reduction_interval: auto
+    prefetch: false
+    fsdp_backend_args:
+      reshard_after_forward: true
+      mp_policy:
+        param_dtype: bfloat16
+        reduce_dtype: float32
+        output_dtype: bfloat16
+      offload_policy: false
+    additional_args: {}
 data:
   train_path: "./data/Open-Bee-Lance/stage2/meta.json"
   ref_columns: ["images"]

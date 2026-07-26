@@ -10,14 +10,12 @@ Sequence parallel reuses the tensor-parallel plan path. The recipe
 already includes `"col"` / `"row"` placements and adds `"sequence"` placements
 plus optional `parameter_grad_sums`.
 
-Enable SP in the plan config passed to `parallelize_model(...)` (not
-`backend_kwargs`):
+Enable SP in the plan config passed to `parallelize_model(...)`:
 
 ```python
 {
     "data_parallel": {"gradient_reduction": "sum"},  # or "mean"
     "tensor_parallel": {
-        "enabled": True,
         "sequence_parallel": True,
     },
 }
@@ -69,7 +67,8 @@ def build_tp_plan_spec(self, model: nn.Module) -> TPPlanSpec:
 
 - SP size equals TP size.
 - `parallel.mesh.tensor` is the TP/SP size.
-- `parallel.mesh.tensor > 1` and `tensor_parallel.enabled=true` are required.
+- `parallel.mesh.tensor > 1` is required; TP/SP activation is decided solely
+  by the resolved `ParallelMesh` (no `tensor_parallel.enabled` flag).
 - `parallel.mesh.shard > 1` is required because this repo rejects pure TP/SP
   without FSDP2.
 - Prefer sequence length divisible by TP/SP size

@@ -12,8 +12,8 @@ description: Add, review, update, and validate recipe-local sequence-parallel
 Add Megatron-style sequence parallelism for models that already use tensor
 parallelism:
 
-- enable `tensor_parallel.sequence_parallel` together with
-  `tensor_parallel.enabled` when `parallel.mesh.tensor > 1`;
+- enable `tensor_parallel.sequence_parallel` together with an active tensor
+  mesh (`parallel.mesh.tensor > 1`);
 - keep `parallel.mesh.tensor` as the SP size (role `sp` maps to the same dim);
 - do not add a separate sequence mesh dimension;
 - put sequence placements and col/row placements in the same `TPPlanSpec`;
@@ -24,7 +24,8 @@ The repo runtime contract is fixed:
 
 1. `mvp_engine/distributed/tp/plan.py` sets `TPArgs.sequence_parallel` from
    `tensor_parallel.sequence_parallel` and requires at least one `"sequence"`
-   placement when that flag is true.
+   placement when that flag is true. TP itself is activated solely by the
+   resolved `ParallelMesh` (tensor dimension size > 1).
 2. `mvp_engine/distributed/tp/tp.py` builds sequence-aware `ColwiseParallel` /
    `RowwiseParallel` layouts and `SequenceParallel(sequence_dim=1)` for
    sequence placements.
@@ -99,7 +100,6 @@ Plan config passed to `parallelize_model`:
 {
     "data_parallel": {"gradient_reduction": "sum"},  # or "mean"
     "tensor_parallel": {
-        "enabled": True,
         "sequence_parallel": True,
     },
 }
@@ -107,7 +107,8 @@ Plan config passed to `parallelize_model`:
 
 Rules:
 
-- `parallel.mesh.tensor > 1` and `tensor_parallel.enabled=true` are required;
+- `parallel.mesh.tensor > 1` is required; TP activation is decided solely by
+  the resolved `ParallelMesh` (no `tensor_parallel.enabled` flag);
 - `parallel.mesh.shard > 1` is required because FSDP2 must own an active shard
   dim when TP is active;
 - `sp_size == tp_size` (mesh role `sp` uses the `tensor` dim);
@@ -211,7 +212,7 @@ model config or cached global sequence length.
 
 Review the modified recipe without running tests:
 
-- `tensor_parallel.sequence_parallel=true` with `tensor_parallel.enabled=true`;
+- `tensor_parallel.sequence_parallel=true` with an active tensor mesh;
 - `parallel.mesh.tensor > 1` and `parallel.mesh.shard > 1` for SP-active smoke;
 - no `parallel.mesh.sequence` field was introduced;
 - dataloading uses identical samples for ranks that differ only on the `tensor`

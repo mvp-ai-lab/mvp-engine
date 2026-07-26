@@ -9,7 +9,7 @@ import torch
 from mvp_dataset import TorchLoader
 from transformers import get_scheduler
 
-from mvp_engine.distributed.parallelize import parallelize_model
+from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.utils.log import logger
 
@@ -18,6 +18,7 @@ from ..dataset.collator import MinimalVLMCollator
 from ..dataset.dataset import build_dataset
 from ..dataset.processor import build_qwen3_vl_processor
 from ..dataset.types import ModelInputs
+from ..model import MinimalVLMParallelPlanProvider
 from ..model.qwen3_vl import build_qwen3_vl_model
 
 
@@ -68,25 +69,20 @@ class MinimalVLMEngine(Engine):
             collate_fn=collate_fn,
         )
 
-    def prepare_model(self) -> torch.nn.Module:
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
         """Build, patch, and parallelize the recipe model.
 
         Args:
             None.
 
         Returns:
-            The distributed-ready Qwen3-VL model.
+            The distributed-ready Qwen3-VL model and its parallel plan.
         """
         model = build_qwen3_vl_model(self.config.model).to(self.device)
         logger.info(f"Model name: {model.__class__.__name__}")
 
-        parallelized_model = parallelize_model(
-            model,
-            parallel_mesh=self.parallel_mesh,
-            backend_kwargs=self.config.parallel.backend_kwargs.model_dump(),
-        )
-
-        return parallelized_model
+        provider = MinimalVLMParallelPlanProvider()
+        return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Construct AdamW over the subset of trainable model parameters.

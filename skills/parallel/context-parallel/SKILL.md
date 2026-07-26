@@ -157,26 +157,28 @@ parallel:
     shard: <fsdp2 shard size>
     context: <cp size>
     tensor: <tp size>
-  backend_kwargs:
-    cp:
-      implementation: ulysses
-      attn_implementation: flash_attention_2
+  context_parallel:
+    implementation: ulysses
+    attn_implementation: flash_attention_2
 ```
 
 Rules:
 
-- `context > 1` activates the context mesh role; `parallelize_model` still needs
-  `context_parallel.enabled=true` in the plan config and a non-empty `CPPlan`.
+- `context > 1` activates the context mesh role; the resolved `ParallelMesh`
+  drives CP activation, so `parallelize_model` builds a `CPPlan` only when the
+  context dimension resolves to a size greater than one (YAML `-1` resolves
+  against the runtime world size).
 - `shard > 1` is required because pure model parallelism is rejected.
-- `tp.builtin_sequence_parallel=true` is not compatible with active CP.
+- Sequence TP placements on BHSD CP modules are rejected; prefer BSHD when
+  composing CP with sequence TP.
 - Context ranks must receive the same logical samples.
 - Dataloader sharding and global batch accounting must exclude `context` and
   `tensor`.
 - Recipe `prepare_model` must return the bound pair from
   `parallelize_model(model, mesh, config, provider)` as `(model, ParallelPlan)`.
 - Plan config keys for the call are `data_parallel`, optional `tensor_parallel`,
-  and `context_parallel` with `{enabled, implementation, attn_implementation}`.
-  Map recipe YAML mesh and `backend_kwargs.cp` into that plan config.
+  and `context_parallel` with `{implementation, attn_implementation}`. Map recipe
+  YAML mesh and `context_parallel` into that plan config.
 - CP parameter-gradient SUM is declared on `CPPlanSpec.parameter_grad_sums` and
   executed by `grad_accumulation_scope` → `reduce_cp_tp_parameter_grads`.
 
