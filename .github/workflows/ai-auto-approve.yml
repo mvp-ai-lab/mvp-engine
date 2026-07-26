@@ -15,6 +15,10 @@ on:
         required: false
         type: string
         default: ""
+    outputs:
+      review_status:
+        description: Completion status reported by the AI review request
+        value: ${{ jobs.ai-auto-approve.outputs.review_status }}
 
 permissions:
   actions: read
@@ -26,6 +30,8 @@ jobs:
   ai-auto-approve:
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
+    outputs:
+      review_status: ${{ steps.review.outputs.review_status }}
     steps:
       - name: Check AI review app credentials
         id: ai-review-app
@@ -53,12 +59,14 @@ jobs:
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
 
       - name: Review PR and auto-approve low-risk changes
+        id: review
         if: steps.ai-review-app.outputs.available == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
-          CODEX_LB_API_KEY: ${{ secrets.CODEX_LB_API_KEY }}
-          CODEX_LB_BASE_URL: ${{ vars.CODEX_LB_BASE_URL || 'https://coding-agent-api.mvp-lab.ai/backend-api/codex' }}
-          CODEX_LB_MODEL: ${{ vars.CODEX_LB_MODEL || 'gpt-5.5' }}
+          TRIAGE_API_KEY: ${{ secrets.TRIAGE_API_KEY }}
+          AI_REVIEW_API_URL: ${{ vars.AI_REVIEW_API_URL }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'gpt-5.6-sol' }}
+          AI_REVIEW_REASONING_EFFORT: ${{ vars.AI_REVIEW_REASONING_EFFORT || 'xhigh' }}
           AI_REVIEW_MAX_CHANGED_FILES: ${{ vars.AI_REVIEW_MAX_CHANGED_FILES || '10' }}
           AI_REVIEW_MAX_DIFF_LINES: ${{ vars.AI_REVIEW_MAX_DIFF_LINES || '150' }}
           AI_REVIEW_TIMEOUT_SECONDS: ${{ vars.AI_REVIEW_TIMEOUT_SECONDS || '180' }}
@@ -96,7 +104,10 @@ jobs:
               540,
               Math.max(30, Number.parseInt(process.env.AI_REVIEW_TIMEOUT_SECONDS || "180", 10) || 180),
             );
-            const codexApiKey = process.env.CODEX_LB_API_KEY || "";
+            const triageApiKey = process.env.TRIAGE_API_KEY || "";
+            const aiReviewApiUrl = process.env.AI_REVIEW_API_URL || "";
+            const aiReviewModel = process.env.AI_REVIEW_MODEL || "";
+            const aiReviewReasoningEffort = process.env.AI_REVIEW_REASONING_EFFORT || "";
 
             function normalizePath(filename) {
               return filename.replace(/\\/g, "/");
@@ -255,6 +266,15 @@ jobs:
             function extractResponseText(data) {
               if (typeof data === "string") return data;
               if (data?.response) return extractResponseText(data.response);
+              const messageContent = data?.choices?.[0]?.message?.content;
+              if (typeof messageContent === "string") return messageContent;
+              if (Array.isArray(messageContent)) {
+                return messageContent.map((content) => {
+                  if (typeof content === "string") return content;
+                  if (typeof content?.text === "string") return content.text;
+                  return "";
+                }).join("\n").trim();
+              }
               if (typeof data.output_text === "string") return data.output_text;
               const parts = [];
               for (const item of data.output || []) {
@@ -474,12 +494,22 @@ jobs:
                 change_description: [],
                 diagram_walkthrough_mermaid: "",
                 review_sequence: [],
+                review_status: "unavailable",
               };
-              if (!codexApiKey) {
+              if (!triageApiKey) {
                 return {
                   ...fallback,
-                  blockers: ["CODEX_LB_API_KEY is not configured."],
-                  summary: "AI review could not run because CODEX_LB_API_KEY is not configured.",
+                  blockers: ["TRIAGE_API_KEY is not configured."],
+                  summary: "AI review could not run because TRIAGE_API_KEY is not configured.",
+                  review_status: "unavailable",
+                };
+              }
+              if (!aiReviewApiUrl || !aiReviewModel || !aiReviewReasoningEffort) {
+                return {
+                  ...fallback,
+                  blockers: ["AI review API URL, model, or reasoning effort is not configured."],
+                  summary: "AI review could not run because its endpoint configuration is incomplete.",
+                  review_status: "unavailable",
                 };
               }
 
@@ -552,7 +582,7 @@ jobs:
 
               const requestStartedAt = Date.now();
               core.info(
-                `Starting Codex LB review: model=${process.env.CODEX_LB_MODEL}, `
+                `Starting AI review: model=${aiReviewModel}, reasoning_effort=${aiReviewReasoningEffort}, `
                   + `files=${files.length}/${files.length}, patch_lines=${includedPatchLines}, `
                   + `diff_unavailable=${diffContentUnavailable}, timeout_seconds=${aiTimeoutSeconds}.`,
               );
@@ -560,18 +590,18 @@ jobs:
               let responseBody;
               try {
                 aiResponse = await fetch(
-                  `${process.env.CODEX_LB_BASE_URL.replace(/\/$/, "")}/responses`,
+                  aiReviewApiUrl,
                   {
                     method: "POST",
                     headers: {
-                      "Authorization": `Bearer ${codexApiKey}`,
+                      "Authorization": `Bearer ${triageApiKey}`,
                       "Content-Type": "application/json",
                     },
                     signal: AbortSignal.timeout(aiTimeoutSeconds * 1000),
                     body: JSON.stringify({
-                      model: process.env.CODEX_LB_MODEL,
-                      service_tier: "fast",
-                      input: [
+                      model: aiReviewModel,
+                      reasoning_effort: aiReviewReasoningEffort,
+                      messages: [
                         {
                           role: "system",
                           content: systemPrompt,
@@ -590,22 +620,24 @@ jobs:
                 const reason = timedOut
                   ? `timed out after ${aiTimeoutSeconds} seconds`
                   : `failed before receiving a complete response (${error?.name || "Error"})`;
-                core.warning(`Codex LB review ${reason}.`);
+                core.warning(`AI review request ${reason}.`);
                 return {
                   ...fallback,
-                  blockers: [`Codex LB review ${reason}.`],
+                  blockers: [`AI review request ${reason}.`],
                   summary: "AI review was unavailable; this PR was not auto-approved.",
+                  review_status: timedOut ? "timeout" : "request_failed",
                 };
               }
               core.info(
-                `Codex LB review completed with HTTP ${aiResponse.status} in `
+                `AI review completed with HTTP ${aiResponse.status} in `
                   + `${Date.now() - requestStartedAt} ms.`,
               );
               if (!aiResponse.ok) {
                 return {
                   ...fallback,
-                  blockers: [`Codex LB request failed with HTTP ${aiResponse.status}.`],
+                  blockers: [`AI review request failed with HTTP ${aiResponse.status}.`],
                   summary: "AI review was unavailable; this PR was not auto-approved.",
+                  review_status: "request_failed",
                 };
               }
 
@@ -613,6 +645,7 @@ jobs:
                 const decision = {
                   ...fallback,
                   ...parseAiDecisionBody(responseBody),
+                  review_status: "completed",
                 };
                 if (diffContentUnavailable) {
                   return {
@@ -630,6 +663,7 @@ jobs:
                   ...fallback,
                   blockers: [`Could not parse AI review JSON: ${error.message}`],
                   summary: "AI review response was not valid JSON.",
+                  review_status: "invalid_response",
                 };
               }
             }
@@ -738,6 +772,8 @@ jobs:
             }
 
             const aiDecision = await getAiDecision({ pr, files, gateFailures, checkLines });
+            const aiReviewStatus = aiDecision.review_status || "invalid_response";
+            core.setOutput("review_status", aiReviewStatus);
             const blockers = asList(aiDecision.blockers, []);
             const riskLevel = String(aiDecision.risk_level || "").toLowerCase();
             const aiRejected = [
@@ -797,7 +833,11 @@ jobs:
             await writeSummary("AI review completed", [
               `PR #${prNumber} at ${pr.head.sha}.`,
               `Comment ${commentAction}.`,
+              `Review status: ${aiReviewStatus}.`,
               `Approval state: ${approvalState}.`,
               `Gate failures: ${gateFailures.length}.`,
               `AI rejection reasons: ${aiRejected.length}.`,
             ]);
+            if (aiReviewStatus !== "completed") {
+              core.setFailed(`AI review did not complete successfully: ${aiReviewStatus}.`);
+            }

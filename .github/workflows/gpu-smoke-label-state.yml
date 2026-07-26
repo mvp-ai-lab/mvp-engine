@@ -10,6 +10,7 @@ on:
 permissions:
   actions: read
   contents: read
+  issues: write
   pull-requests: read
 
 jobs:
@@ -31,6 +32,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Update labels for current PR head
+        id: update-labels
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           github-token: ${{ steps.app-token.outputs.token }}
@@ -186,12 +188,6 @@ jobs:
             }
 
             if (gpuSmokeJob.conclusion === "success" && verifierJob.conclusion === "success") {
-              await github.rest.issues.addLabels({
-                owner,
-                repo,
-                issue_number: pullNumber,
-                labels: [passedLabel],
-              });
               const { data: latestPullRequest } = await github.rest.pulls.get({
                 owner,
                 repo,
@@ -199,10 +195,11 @@ jobs:
               });
               if (latestPullRequest.state !== "open" || latestPullRequest.head.sha !== run.head_sha) {
                 await removeLabel(pullNumber, passedLabel);
-                core.info(`Removed stale GPU smoke result from PR #${pullNumber}.`);
+                core.info(`Ignored stale GPU smoke result for PR #${pullNumber}.`);
                 return;
               }
-              core.info(`Marked GPU smoke passed for PR #${pullNumber} at ${run.head_sha}.`);
+              core.setOutput("passed_pull_number", String(pullNumber));
+              core.setOutput("passed_head_sha", run.head_sha);
               return;
             }
 
@@ -237,3 +234,62 @@ jobs:
             core.setFailed(
               `Inconsistent GPU smoke conclusions: ${gpuSmokeJob.conclusion}/${verifierJob.conclusion}.`,
             );
+
+      - name: Publish GPU smoke success label
+        if: steps.update-labels.outputs.passed_pull_number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          GPU_SMOKE_HEAD_SHA: ${{ steps.update-labels.outputs.passed_head_sha }}
+          GPU_SMOKE_PULL_NUMBER: ${{ steps.update-labels.outputs.passed_pull_number }}
+        with:
+          # GITHUB_TOKEN label events do not start new workflow runs, so the successful
+          # Blocking CI check suite remains the latest state shown for this PR head.
+          github-token: ${{ github.token }}
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pullNumber = Number(process.env.GPU_SMOKE_PULL_NUMBER);
+            const expectedHeadSha = process.env.GPU_SMOKE_HEAD_SHA;
+            const passedLabel = "smoke-passed";
+
+            async function removePassedLabel() {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                  name: passedLabel,
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
+
+            const { data: pullRequest } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+            if (pullRequest.state !== "open" || pullRequest.head.sha !== expectedHeadSha) {
+              await removePassedLabel();
+              core.info(`Ignored stale GPU smoke result for PR #${pullNumber}.`);
+              return;
+            }
+
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number: pullNumber,
+              labels: [passedLabel],
+            });
+            const { data: latestPullRequest } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+            if (latestPullRequest.state !== "open" || latestPullRequest.head.sha !== expectedHeadSha) {
+              await removePassedLabel();
+              core.info(`Removed stale GPU smoke result from PR #${pullNumber}.`);
+              return;
+            }
+            core.info(`Marked GPU smoke passed for PR #${pullNumber} at ${expectedHeadSha}.`);

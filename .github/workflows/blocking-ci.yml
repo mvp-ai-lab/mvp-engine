@@ -407,6 +407,7 @@ jobs:
         with:
           app-id: ${{ secrets.AI_REVIEW_APP_ID }}
           private-key: ${{ secrets.AI_REVIEW_APP_PRIVATE_KEY }}
+          permission-actions: read
           permission-issues: write
           permission-pull-requests: write
 
@@ -415,6 +416,9 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           AI_AUTO_APPROVE_RESULT: ${{ needs.ai-auto-approve.result }}
+          AI_REVIEW_STATUS: ${{ needs.ai-auto-approve.outputs.review_status }}
+          CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
           GPU_SMOKE_JOB_RESULT: ${{ needs.gpu-smoke.result }}
           GPU_SMOKE_VERIFY_RESULT: ${{ needs.verify-gpu-smoke.result }}
           GPU_SMOKE_REASON: ${{ needs.detect-gpu-smoke.outputs.reason }}
@@ -428,6 +432,24 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const pullRequest = context.payload.pull_request;
+            const runId = Number(process.env.CURRENT_RUN_ID);
+            const runAttempt = Number(process.env.CURRENT_RUN_ATTEMPT);
+            const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
+
+            function inlineText(value, maxLength = 500) {
+              const normalized = String(value ?? "")
+                .replace(/[\u0000-\u001f\u007f]+/g, " ")
+                .replace(/\s+/g, " ")
+                .replace(/`/g, "'")
+                .trim();
+              if (normalized.length <= maxLength) return normalized;
+              return `${normalized.slice(0, maxLength)}...`;
+            }
+
+            function code(value, fallback = "n/a", maxLength = 500) {
+              return `\`${inlineText(value, maxLength) || fallback}\``;
+            }
+
             const { data: currentPullRequest } = await github.rest.pulls.get({
               owner,
               repo,
@@ -447,9 +469,13 @@ jobs:
             const mentionLine = [...new Map(
               mentionTargets.map((mention) => [mention.toLowerCase(), mention]),
             ).values()].join(" ");
+            const aiReviewStatus = process.env.AI_REVIEW_STATUS || "";
+            const aiResult = aiReviewStatus && aiReviewStatus !== "completed"
+              ? `${process.env.AI_AUTO_APPROVE_RESULT} (${aiReviewStatus})`
+              : process.env.AI_AUTO_APPROVE_RESULT;
             const rows = [
               ["Pre-commit", process.env.LINT_RESULT],
-              ["AI Auto Approve", process.env.AI_AUTO_APPROVE_RESULT],
+              ["AI Auto Approve", aiResult],
               [
                 "GPU Smoke",
                 process.env.GPU_SMOKE_STATUS === "pending"
@@ -458,7 +484,8 @@ jobs:
               ],
               ["GPU Smoke Artifact Verification", process.env.GPU_SMOKE_VERIFY_RESULT],
             ];
-            const aiPassed = ["success", "skipped"].includes(process.env.AI_AUTO_APPROVE_RESULT);
+            const aiPassed = ["success", "skipped"].includes(process.env.AI_AUTO_APPROVE_RESULT)
+              && (!aiReviewStatus || aiReviewStatus === "completed");
             const lintPassed = process.env.LINT_RESULT === "success";
             const gpuPassed = process.env.GPU_SMOKE_STATUS === "skipped"
               || (
@@ -472,6 +499,98 @@ jobs:
             const gpuSmokeDetail = artifactIsTrusted && fs.existsSync("ci-results/gpu-smoke.md")
               ? fs.readFileSync("ci-results/gpu-smoke.md", "utf8").trim()
               : `## GPU Smoke\n\n- Status: \`${process.env.GPU_SMOKE_STATUS || "unknown"}\`\n- Reason: ${process.env.GPU_SMOKE_REASON || "n/a"}`;
+            const failedConclusions = new Set([
+              "action_required",
+              "cancelled",
+              "failure",
+              "startup_failure",
+              "timed_out",
+            ]);
+            const gpuFailed = process.env.GPU_SMOKE_STATUS === "pending" && !gpuPassed;
+            let gpuFailureDetail = "";
+            if (gpuFailed) {
+              const detailLines = [
+                `- Workflow run: [${runId} (attempt ${runAttempt})](${serverUrl}/${owner}/${repo}/actions/runs/${runId})`,
+              ];
+              try {
+                const jobs = await github.paginate(
+                  github.rest.actions.listJobsForWorkflowRunAttempt,
+                  {
+                    owner,
+                    repo,
+                    run_id: runId,
+                    attempt_number: runAttempt,
+                    per_page: 100,
+                  },
+                );
+                const gpuJob = jobs.find((job) => job.name === "GPU Smoke / Dispatch GPU Smoke");
+                const verifierJob = jobs.find((job) => job.name === "Verify GPU Smoke");
+                for (const [label, job] of [
+                  ["GPU job", gpuJob],
+                  ["Artifact verification job", verifierJob],
+                ]) {
+                  if (!job) {
+                    detailLines.push(`- ${label}: unavailable`);
+                    continue;
+                  }
+                  detailLines.push(`- ${label}: [${inlineText(job.conclusion || job.status)}](${job.html_url})`);
+                  const failedSteps = (job.steps || [])
+                    .filter((step) => failedConclusions.has(step.conclusion))
+                    .map((step) => inlineText(step.name, 160));
+                  if (failedSteps.length > 0) {
+                    detailLines.push(`  - Failed step(s): ${failedSteps.map((name) => code(name)).join(", ")}`);
+                  }
+                }
+              } catch (error) {
+                detailLines.push(`- Job diagnostics unavailable: ${code(error.message)}`);
+              }
+
+              const resultPath = "ci-results/gpu-smoke.json";
+              if (fs.existsSync(resultPath)) {
+                try {
+                  const metadata = fs.lstatSync(resultPath);
+                  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size > 64 * 1024) {
+                    throw new Error("structured result is not a regular file within the size limit");
+                  }
+                  const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+                  if (!result || Array.isArray(result) || typeof result !== "object") {
+                    throw new Error("structured result is not a JSON object");
+                  }
+                  const identityMatches = result.repository === `${owner}/${repo}`
+                    && result.pr_number === pullRequest.number
+                    && result.head_sha === pullRequest.head.sha
+                    && result.run_id === runId
+                    && result.run_attempt === runAttempt;
+                  if (!identityMatches) {
+                    throw new Error("structured result identity does not match this PR run attempt");
+                  }
+                  detailLines.push(`- Runner result: ${code(result.status)}`);
+                  if (result.error_code) detailLines.push(`- Error code: ${code(result.error_code)}`);
+                  if (result.error_message) {
+                    detailLines.push(`- Error summary: ${code(result.error_message, "n/a", 1000)}`);
+                  }
+                  detailLines.push(`- Launcher exit code: ${code(result.launcher_exit_code)}`);
+                  detailLines.push(
+                    `- Cleanup: ${code(result.cleanup_status)} (verified: ${code(result.cleanup_verified)})`,
+                  );
+                  detailLines.push(`- Log truncated: ${code(result.log_truncated)}`);
+                  detailLines.push(`- GPU node: ${code(result.node)}`);
+                  detailLines.push(`- Started: ${code(result.started_at)}; finished: ${code(result.finished_at)}`);
+                } catch (error) {
+                  detailLines.push(`- Structured GPU result unavailable: ${code(error.message)}`);
+                }
+              } else {
+                detailLines.push("- Structured GPU result unavailable: artifact did not contain `gpu-smoke.json`.");
+              }
+              gpuFailureDetail = [
+                "<details>",
+                "<summary>GPU failure details</summary>",
+                "",
+                ...detailLines,
+                "",
+                "</details>",
+              ].join("\n");
+            }
             const body = [
               marker,
               mentionLine,
@@ -486,24 +605,9 @@ jobs:
               ...rows.map(([name, result]) => `| ${name} | \`${result}\` |`),
               "",
               gpuSmokeDetail,
+              ...(gpuFailureDetail ? ["", gpuFailureDetail] : []),
             ].join("\n");
 
-            const comments = await github.paginate(github.rest.issues.listComments, {
-              owner,
-              repo,
-              issue_number: pullRequest.number,
-              per_page: 100,
-            });
-            const existing = comments.find((comment) => (comment.body || "").includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner,
-                repo,
-                comment_id: existing.id,
-                body,
-              });
-              return;
-            }
             await github.rest.issues.createComment({
               owner,
               repo,
