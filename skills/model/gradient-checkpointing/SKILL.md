@@ -59,7 +59,7 @@ Read `skills/kit/mllm-model-kit/SKILL.md` before editing.
   documented;
 - config defaults and stage overrides are intentional;
 - cache/attention outputs do not conflict with checkpointing;
-- checkpointing runs before FSDP/DDP/TP wrapping;
+- checkpointing runs before `parallelize_model`;
 - manual wrapping, if any, is limited to repeated blocks.
 
 ### Hard Validation

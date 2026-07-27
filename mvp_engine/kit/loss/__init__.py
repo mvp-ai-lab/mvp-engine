@@ -1,9 +1,10 @@
 """Loss accounting helpers for reusable training kits."""
 
+from .hooks import TokenLossPlanHook
 from .loss import LossGuard, LossKit
 from .token_loss import (
-    PerTokenLossGuard,
     TokenLossStats,
+    TokenNormedLossGuard,
     TokenNormedLossKit,
     apply_chunked_token_loss_patch,
 )
@@ -11,8 +12,9 @@ from .token_loss import (
 __all__ = [
     "LossGuard",
     "LossKit",
-    "PerTokenLossGuard",
     "TokenLossStats",
+    "TokenNormedLossGuard",
     "TokenNormedLossKit",
+    "TokenLossPlanHook",
     "apply_chunked_token_loss_patch",
 ]

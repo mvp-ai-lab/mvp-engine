@@ -1,46 +1,67 @@
 # Tensor Parallel Rules
 
 Use this reference when choosing recipe-local TP plans for
-`mvp_engine/distributed/tp.py`.
+`mvp_engine/distributed/tp/`.
 
 ## Runtime Contract
 
-The top-level model class must expose:
+Recipes supply TP intent through a `ParallelPlanProvider`:
 
 ```python
-TP_MODULE_CONFIG: dict[str, object]
+def build_tp_plan_spec(self, model: nn.Module) -> TPPlanSpec: ...
 ```
 
-Optional metadata fixes live in:
-
-```python
-TP_MODULE_POSTPROCESSORS: dict[str, Callable]
-```
-
-`TP_MODULE_CONFIG` maps runtime module class names to plans. Each plan maps
-direct child module names to `"col"` or `"row"`:
+Enable TP in the plan config passed to `parallelize_model(...)`:
 
 ```python
 {
-    "AttentionBlock": {
-        "q_proj": "col",
-        "k_proj": "col",
-        "v_proj": "col",
-        "o_proj": "row",
-    }
+    "data_parallel": {"gradient_reduction": "sum"},  # or "mean"
+    "tensor_parallel": {
+        "sequence_parallel": False,
+    },
 }
+```
+
+`TPPlanSpec` holds `ModuleRuleSpec` rules. Each rule selects modules and attaches
+a `TPAction` of `TPPlacement(name, style)` values where `style` is `"col"` or
+`"row"` (or `"sequence"` for sequence-parallel; see that skill):
+
+```python
+from mvp_engine.distributed.core.rules import ModuleRuleSpec, ModuleSelector
+from mvp_engine.distributed.tp import TPAction, TPPlacement, TPPlanSpec
+
+TPPlanSpec(
+    rules=(
+        ModuleRuleSpec(
+            name="attention_block_tp",
+            selector=ModuleSelector(module_type="AttentionBlock"),
+            action=TPAction(
+                placements=(
+                    TPPlacement("q_proj", "col"),
+                    TPPlacement("k_proj", "col"),
+                    TPPlacement("v_proj", "col"),
+                    TPPlacement("o_proj", "row"),
+                ),
+                postprocess=None,  # or Callable[[nn.Module, Any], None]
+            ),
+            expect="one_or_more",
+        ),
+    ),
+)
 ```
 
 ## Planning Rules
 
-- Use runtime class names, not file names or config names.
-- Use direct child names from `module.named_children()`.
+- Select modules by exact path or runtime class name / type.
+- Placement names must be direct children of the selected module
+  (`module.named_children()` / `module._modules`).
+- `"col"` / `"row"` placements require `nn.Linear`.
 - Use `"col"` for input-expansion projections whose output feature dimension is
   partitioned across TP ranks.
 - Use `"row"` for output-merge projections whose input feature dimension is
   partitioned across TP ranks.
-- Keep the plan at repeated compute block granularity. Do not plan unrelated
-  helper modules just because they contain a small linear.
+- Keep rules at repeated compute block granularity. Do not plan unrelated helper
+  modules just because they contain a small linear.
 - Do not represent TP plans in YAML unless the user explicitly asks for a
   config-driven mechanism.
 
@@ -49,40 +70,40 @@ direct child module names to `"col"` or `"row"`:
 Attention:
 
 ```python
-{
-    "q_proj": "col",
-    "k_proj": "col",
-    "v_proj": "col",
-    "o_proj": "row",
-}
+(
+    TPPlacement("q_proj", "col"),
+    TPPlacement("k_proj", "col"),
+    TPPlacement("v_proj", "col"),
+    TPPlacement("o_proj", "row"),
+)
 ```
 
 Fused QKV attention:
 
 ```python
-{
-    "qkv": "col",
-    "proj": "row",
-}
+(
+    TPPlacement("qkv", "col"),
+    TPPlacement("proj", "row"),
+)
 ```
 
 Dense MLP:
 
 ```python
-{
-    "fc1": "col",
-    "fc2": "row",
-}
+(
+    TPPlacement("fc1", "col"),
+    TPPlacement("fc2", "row"),
+)
 ```
 
 Gated MLP / SwiGLU:
 
 ```python
-{
-    "gate_proj": "col",
-    "up_proj": "col",
-    "down_proj": "row",
-}
+(
+    TPPlacement("gate_proj", "col"),
+    TPPlacement("up_proj", "col"),
+    TPPlacement("down_proj", "row"),
+)
 ```
 
 VLM projector:
@@ -97,11 +118,12 @@ MoE:
 - shard expert MLP internals like normal gated MLPs when experts are dense local
   modules;
 - review router inputs carefully because routers often need full hidden states;
-- do not shard expert-count or routing metadata without a postprocessor.
+- do not shard expert-count or routing metadata without a postprocess callable.
 
 ## Postprocessor Rules
 
-Add a postprocessor when forward uses cached metadata that changes under TP:
+Set `TPAction.postprocess` when forward uses cached metadata that changes under
+TP:
 
 - `num_attention_heads`;
 - `num_key_value_heads`;
@@ -110,7 +132,7 @@ Add a postprocessor when forward uses cached metadata that changes under TP:
 - tensor split sizes;
 - cached hidden/intermediate dimensions.
 
-Example:
+Signature: `Callable[[nn.Module, Any], None]` (module, tp mesh). Example:
 
 ```python
 def _adjust_attention_for_tp(module, tp_mesh) -> None:
@@ -125,7 +147,8 @@ def _adjust_attention_for_tp(module, tp_mesh) -> None:
 ```
 
 Keep postprocessors idempotent. Prefer updating derived module fields over
-mutating config objects.
+mutating config objects. Attach postprocess on the same `TPAction` as the
+placements.
 
 ## Mesh Rules
 
@@ -149,6 +172,8 @@ Rules:
 - Attention head counts and any grouped-query KV head counts must be divisible
   by TP size unless the recipe has a specialized sharding strategy.
 - Preserve global batch semantics when changing `replicate`.
+- TP is activated solely by the resolved `ParallelMesh` (tensor dimension size
+  > 1); there is no `tensor_parallel.enabled` flag.
 
 ## Data-Loading Rules
 
@@ -206,7 +231,7 @@ Recommended setup:
 
 Common failure signals:
 
-- missing attention-head or KV-head postprocessor;
+- missing attention-head or KV-head postprocess;
 - wrong `"col"` versus `"row"` placement;
 - sharded router input that expected full hidden states;
 - output projection missing the row-parallel reduction;

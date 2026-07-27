@@ -11,7 +11,13 @@ import textwrap
 
 def test_engine_structure(engine_class: type) -> None:
     """Verify engine phases use TokenNormedLossKit for accounting."""
-    method_names = ("prepare_model", "backward_step", "optimizer_step", "train_post_step")
+    method_names = (
+        "prepare_model",
+        "loss_step",
+        "backward_step",
+        "optimizer_step",
+        "train_post_step",
+    )
     source_by_method = {
         name: textwrap.dedent(inspect.getsource(method))
         for name in method_names
@@ -19,29 +25,41 @@ def test_engine_structure(engine_class: type) -> None:
     }
 
     prepare_source = source_by_method.get("prepare_model", "")
-    backward_source = source_by_method.get("backward_step", "")
+    loss_source = source_by_method.get("loss_step", "")
     optimizer_source = source_by_method.get("optimizer_step", "")
     post_source = source_by_method.get("train_post_step", "")
+    combined = "\n".join(source_by_method.values())
 
-    assert "token_loss_kit" in "\n".join(source_by_method.values()), "Engine must own a TokenNormedLossKit instance."
+    assert "token_loss_kit" in combined, "Engine must own a TokenNormedLossKit instance."
     assert "apply_chunked_token_loss_patch" in prepare_source or 'reduction="none"' in prepare_source, (
         "Model must return unreduced per-token loss."
     )
-    assert ".sum()" in backward_source and "accumulate_microbatch" in backward_source, (
-        "backward_step must sum unreduced loss and call TokenNormedLossKit.accumulate_microbatch(...)."
+    assert ".sum()" in loss_source and "accumulate_microbatch" in loss_source, (
+        "loss_step must sum unreduced loss and call TokenNormedLossKit.accumulate_microbatch(...)."
     )
-    assert "effective_tokens" in backward_source and "total_tokens" in backward_source, (
-        "backward_step must pass total/effective token counts."
+    assert "effective_tokens" in loss_source and "total_tokens" in loss_source, (
+        "loss_step must pass total/effective token counts."
     )
+    assert "backward_divisor" not in loss_source and "backward_divisor" not in optimizer_source, (
+        "Token SUM path must not use backward_divisor / provisional loss division."
+    )
+    assert "ctx.loss" in loss_source, "loss_step must store the direct loss sum in ctx.loss."
     assert "reduce_window" in optimizer_source, "optimizer_step must call TokenNormedLossKit.reduce_window()."
     assert "rescale_grads" in optimizer_source, "optimizer_step must call TokenNormedLossKit.rescale_grads()."
-    assert "clip_grad" in optimizer_source, "Gradient clipping must remain after token rescale."
+    assert "clip_grad" in optimizer_source or "super().optimizer_step" in optimizer_source, (
+        "Gradient clipping must remain after token rescale (inline or via base optimizer_step)."
+    )
     assert "tokens/effective" in post_source and "perf/toks_per_sec" in post_source, (
         "train_post_step must log token metrics from global reduced values."
     )
 
-    _assert_order(optimizer_source, "unscale_", "rescale_grads")
-    _assert_order(optimizer_source, "rescale_grads", "clip_grad")
+    _assert_order(optimizer_source, "reduce_window", "rescale_grads")
+    if "unscale_" in optimizer_source:
+        _assert_order(optimizer_source, "unscale_", "rescale_grads")
+    if "clip_grad" in optimizer_source:
+        _assert_order(optimizer_source, "rescale_grads", "clip_grad")
+    elif "super().optimizer_step" in optimizer_source:
+        _assert_order(optimizer_source, "rescale_grads", "super().optimizer_step")
 
 
 def assert_train_post_step_end(engine, ctx) -> None:

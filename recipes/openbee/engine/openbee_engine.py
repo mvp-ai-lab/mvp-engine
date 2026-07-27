@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from mvp_engine.distributed.parallelize import parallelize_model
-from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
+from mvp_engine.distributed import ParallelPlan, parallelize_model
+from mvp_engine.engine import ENGINE_REGISTRY, LLMEngine, MicrobatchContext
 from mvp_engine.kit import (
     MFUKit,
     MLLMDataKit,
@@ -28,13 +28,16 @@ from mvp_engine.kit import (
     QwenVLChatSchemaHandler,
     QwenVLMediaHandler,
     QwenVLTokenizationHandler,
-    TokenNormedLossKit,
 )
+from mvp_engine.kit.loss import apply_chunked_token_loss_patch
 from mvp_engine.utils.log import logger
-from mvp_engine.utils.training import accumulate_gradients, clip_grad_norm_
 
 from ..configs.schema import OpenBeeConfig
-from ..model import patch_qwen3vl_conv3d, patch_qwen3vl_model_flops
+from ..model import (
+    OpenBeeParallelPlanProvider,
+    patch_qwen3vl_conv3d,
+    patch_qwen3vl_model_flops,
+)
 from ..model.packing import prepare_packed_model_inputs
 
 if TYPE_CHECKING:
@@ -42,7 +45,7 @@ if TYPE_CHECKING:
 
 
 @ENGINE_REGISTRY.register()
-class OpenBeeEngine(Engine):
+class OpenBeeEngine(LLMEngine):
     """Recipe-local engine for the OpenBee recipe."""
 
     ConfigClass = OpenBeeConfig
@@ -55,7 +58,6 @@ class OpenBeeEngine(Engine):
     step_estimation_kit: MLLMStepEstimationKit
     mfu_kit: MFUKit
     optim_kit: OptimKit
-    token_loss_kit: TokenNormedLossKit
 
     def __init__(self, config):
         """Initialize OpenBee-local distributed state and metric reducers."""
@@ -66,15 +68,6 @@ class OpenBeeEngine(Engine):
         self.step_estimation_kit = MLLMStepEstimationKit()
         self.mfu_kit = MFUKit()
         self.optim_kit = OptimKit()
-        self.token_loss_kit = TokenNormedLossKit(
-            device=self.device,
-            parallel_mesh=self.parallel_mesh,
-        )
-        self.token_loss_kit.build_loss_guard(
-            spike_multiplier=self.config.optim.loss_spike_skip_multiplier,
-            window_size=int(self.config.optim.loss_spike_skip_window_size),
-            min_history=int(self.config.optim.loss_spike_skip_min_history),
-        )
 
     def prepare_dataloader(self, workflow: str = "train"):
         """Build the train dataloader over preprocessed multimodal samples.
@@ -186,11 +179,11 @@ class OpenBeeEngine(Engine):
             )
         )
 
-    def prepare_model(self) -> torch.nn.Module:
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
         """Build, patch, compile, and parallelize the recipe model.
 
         Returns:
-            The distributed-ready Qwen3-VL model.
+            The distributed-ready Qwen3-VL model and bound parallel plan.
         """
         model = self.model_kit.build_model(
             self.config.model.pretrained_model_name_or_path,
@@ -201,7 +194,7 @@ class OpenBeeEngine(Engine):
         logger.info(f"Model name: {model.__class__.__name__}")
 
         model = self.model_kit.apply_model_patches(model, [patch_qwen3vl_conv3d, patch_qwen3vl_model_flops])
-        model = self.token_loss_kit.apply_chunked_token_loss_patch(model)
+        model = apply_chunked_token_loss_patch(model)
 
         model = self.model_kit.apply_freeze_policy(
             model,
@@ -227,13 +220,8 @@ class OpenBeeEngine(Engine):
                 mode=self.config.model.compile.mode,
             )
 
-        parallelized_model = parallelize_model(
-            model,
-            parallel_mesh=self.parallel_mesh,
-            backend_kwargs=self.config.parallel.backend_kwargs.model_dump(),
-        )
-
-        return parallelized_model
+        provider = OpenBeeParallelPlanProvider()
+        return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Construct AdamW.
@@ -324,110 +312,14 @@ class OpenBeeEngine(Engine):
             },
         }
 
-    def backward_step(self, ctx: MicrobatchContext) -> None:
-        """Backward one micro-batch with delayed global token normalization.
-
-        Per-token loss is backpropagated immediately with a fixed provisional
-        divisor so data loading can overlap with GPU work. At the sync micro
-        step, accumulated gradients are rescaled by the reduced global supervised token count.
-        """
-        outputs = ctx.outputs
-        assert outputs is not None, "The forward step must populate ctx.outputs."
-        assert "loss" in outputs, "The model output must contain 'loss' key."
-        assert "logs" in outputs, "The model output must contain 'logs' key."
-
-        # 1. Read this micro-step's local token/loss/flops.
-        local_micro_loss_sum = outputs["loss"].sum()
-        micro_effective_token_count = int(ctx.data["effective_tokens"])
-        micro_total_token_count = int(ctx.data["total_tokens"])
-
-        # 2. Backward immediately so the dataloader can prepare later micro-batches
-        # while GPU work is active. The exact per-token denominator is applied to
-        # accumulated gradients once the full accumulation window token count is known.
-        backward_loss_divisor = (
-            int(self.config.data.batch_size)
-            * int(self.config.data.max_seq_len)
-            * int(self.config.optim.gradient_accumulation_steps)
-        )
-
-        if not self.token_loss_kit.guard_loss(
-            local_micro_loss_sum,
-            micro_effective_token_count,
-            step=ctx.step_before,
-        ):
-            local_micro_loss_sum = local_micro_loss_sum * 0.0
-
-        loss = self.token_loss_kit.accumulate_microbatch(
-            loss_sum=local_micro_loss_sum,
-            effective_tokens=micro_effective_token_count,
-            total_tokens=micro_total_token_count,
-            backward_divisor=backward_loss_divisor,
-        )
-
-        ctx.loss = loss
-        with accumulate_gradients(self.model, sync=ctx.is_step_end):
-            self.scaler.scale(ctx.loss).backward()
-
-    def optimizer_step(self, ctx: MicrobatchContext) -> None:
-        """Scale accumulated gradients by global tokens and apply the optimizer step."""
-        token_loss_stats = self.token_loss_kit.reduce_window()
-
-        self.scaler.unscale_(self.optimizer)
-        self.token_loss_kit.rescale_grads(self.model.parameters(), token_loss_stats)
-        max_grad_norm = self.config.optim.clip_grad_norm
-        if max_grad_norm is not None:
-            clip_grad_norm_(self.model, max_grad_norm)
-
-        step_lrs = [float(param_group["lr"]) for param_group in self.optimizer.param_groups]
-
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
-        self.scheduler.step()
-        self.optimizer.zero_grad(set_to_none=True)
-
-        outputs = ctx.outputs
-        assert outputs is not None, "The forward step must populate ctx.outputs."
-        outputs["global_total_token_count"] = token_loss_stats.global_total_tokens
-        outputs["global_effective_token_count"] = token_loss_stats.global_effective_tokens
-        outputs["global_loss_sum"] = token_loss_stats.global_loss_sum
-        ctx.outputs["step_lrs"] = step_lrs
-        self.token_loss_kit.reset()
-
     def train_post_step(self, ctx: MicrobatchContext) -> None:
-        """Log one synchronized optimizer step and save checkpoints."""
-
-        outputs = ctx.outputs
-
-        step_time_seconds = float(self.timer.progress_time_latest)
-        global_total_token_count = int(outputs["global_total_token_count"])
-        global_effective_token_count = int(outputs["global_effective_token_count"])
-
-        outputs["logs"].update(
-            {
-                "train/loss": float(outputs["global_loss_sum"] / int(global_effective_token_count)),
-                "eta": self.timer.eta_string,
-                "perf/batch_time": step_time_seconds,
-                "perf/data_time": self.timer.get_scope_time("data_time"),
-                "perf/exec_time": self.timer.get_scope_time("exec_time"),
-                "perf/toks_per_sec": global_total_token_count / step_time_seconds if step_time_seconds > 0 else 1e-8,
-                "tokens/total": global_total_token_count,
-                "tokens/effective": global_effective_token_count,
-            }
-        )
-
-        outputs["logs"].update(
+        """Add recipe-specific MFU metrics to shared token-loss logging."""
+        assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
+        ctx.outputs["logs"].update(
             self.mfu_kit.build_log(
                 device_type=self.device.type,
                 precision=str(self.config.optim.mixed_precision),
-                step_time_seconds=step_time_seconds,
+                step_time_seconds=float(self.timer.progress_time_latest),
             )
         )
-
-        for i, lr in enumerate(outputs["step_lrs"]):
-            outputs["logs"][f"lr/group_{i}"] = lr
-
-        logger.log_metrics(
-            outputs["logs"],
-            step=self.train_loop.state.steps_completed,
-            total_steps=self.total_steps,
-        )
+        super().train_post_step(ctx)

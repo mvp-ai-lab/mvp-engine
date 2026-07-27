@@ -40,6 +40,7 @@ mode cannot be derived.
 Prefer this order:
 
 ```python
+from mvp_engine.distributed import parallelize_model
 from mvp_engine.kit import MLLMModelKit
 
 self.model_kit = MLLMModelKit()
@@ -50,12 +51,13 @@ if config.model.gradient_checkpointing.enabled:
     model = self.model_kit.apply_gradient_checkpointing(model, use_reentrant=...)
 if config.model.compile.enabled:
     model = self.model_kit.apply_model_compile(model, backend=..., mode=...)
-model = parallelize_model(model, ...)
+# Engine.prepare_model must return this bound pair
+return parallelize_model(model, self.parallel_mesh, config, provider)
 ```
 
 Apply freeze before optimizer construction and distributed wrapping. Apply
 compile before distributed wrapping unless a recipe documents a concrete
-exception.
+exception. `parallelize_model(...)` returns `(model, ParallelPlan)`.
 
 ### 2. Override Only The Unstable Boundary
 

@@ -118,19 +118,46 @@ def cp_sequence_spec_calls(paths: Iterable[Path]) -> list[ast.Call]:
     return calls
 
 
-def cp_module_config_names(paths: Iterable[Path]) -> set[str]:
+def cp_plan_attention_class_names(paths: Iterable[Path]) -> set[str]:
+    """Attention class names from CPPlanSpec ModuleSelector(module_type=...) rules."""
     names: set[str] = set()
     for path in paths:
         tree = parse_file(path)
-        dict_assignments = _dict_assignments(tree)
+        has_cp_plan = False
         for node in ast.walk(tree):
-            value = _cp_module_config_value(node, dict_assignments)
-            if isinstance(value, ast.Dict):
-                for key in value.keys:
-                    literal = literal_string(key)
-                    if literal is not None:
-                        names.add(literal)
-            names.update(_cp_module_update_names(node))
+            short = call_name(node.func).rsplit(".", 1)[-1] if isinstance(node, ast.Call) else ""
+            if short in {"CPPlanSpec", "CPAction", "build_cp_plan_spec"}:
+                has_cp_plan = True
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "build_cp_plan_spec":
+                has_cp_plan = True
+        if has_cp_plan:
+            names.update(_cp_plan_selector_module_types(tree))
+    return names
+
+
+def _cp_plan_selector_module_types(tree: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if call_name(node.func).rsplit(".", 1)[-1] != "ModuleSelector":
+            continue
+        module_type = None
+        for keyword in node.keywords:
+            if keyword.arg == "module_type":
+                module_type = keyword.value
+                break
+        if module_type is None:
+            # ModuleSelector(path=...) only; skip pure path selectors.
+            continue
+        literal = literal_string(module_type)
+        if literal is not None:
+            names.add(literal)
+            continue
+        if isinstance(module_type, ast.Name):
+            names.add(module_type.id)
+        elif isinstance(module_type, ast.Attribute):
+            names.add(module_type.attr)
     return names
 
 
@@ -298,101 +325,61 @@ def _find_recipe_config(source: Path) -> Path | None:
     return None
 
 
-def instrument_cp_grad_sync(engine):
-    """Instrument the attached CP synchronizer once on one engine instance."""
-    sync = getattr(engine.model, "_cp_grad_sync", None)
-    assert sync is not None, "CP grad sync was not attached to the model."
-    assert callable(getattr(sync, "sync", None)), "Attached CP grad-sync object has no callable sync method."
+def instrument_cp_parameter_grad_sum(engine):
+    """Instrument plan-owned CP/TP parameter-grad SUM once on one engine instance."""
+    import mvp_engine.distributed.accumulation as accumulation
+    import mvp_engine.distributed.grad.sum as grad_sum
 
-    if not hasattr(engine, "_cp_smoke_grad_sync_calls"):
-        setattr(engine, "_cp_smoke_grad_sync_calls", 0)
-    if not hasattr(engine, "_cp_smoke_grad_sync_stats"):
-        setattr(engine, "_cp_smoke_grad_sync_stats", [])
-    if getattr(sync, "_cp_smoke_grad_sync_wrapped", False):
-        return sync
-
-    original_sync = sync.sync
-
-    def wrapped_sync():
-        stats = original_sync()
-        engine._cp_smoke_grad_sync_calls += 1
-        engine._cp_smoke_grad_sync_stats.append(
-            {
-                "buckets": int(getattr(stats, "buckets", 0)),
-                "tensors": int(getattr(stats, "tensors", 0)),
-                "bytes": int(getattr(stats, "bytes", 0)),
-            }
-        )
-        return stats
-
-    sync.sync = wrapped_sync
-    setattr(sync, "_cp_smoke_grad_sync_wrapped", True)
-    return sync
-
-
-def assert_cp_grad_sync_executed(engine) -> None:
-    """Require at least one real non-empty CP gradient reduction."""
-    calls = int(getattr(engine, "_cp_smoke_grad_sync_calls", 0))
-    stats = list(getattr(engine, "_cp_smoke_grad_sync_stats", ()))
-    assert calls >= 1 and stats, "The attached CP gradient synchronizer did not execute."
-    latest = stats[-1]
-    assert latest["buckets"] > 0 and latest["tensors"] > 0 and latest["bytes"] > 0, (
-        "CP gradient sync executed without reducing any gradient tensor."
+    plan = getattr(engine, "parallel_plan", None)
+    assert plan is not None, "Engine must expose parallel_plan for CP gradient SUM instrumentation."
+    cp_plan = getattr(plan, "cp", None)
+    assert cp_plan is not None, "Active CP requires a bound CPPlan on parallel_plan."
+    assert tuple(getattr(cp_plan, "parameter_grad_sums", ()) or ()), (
+        "CPPlan.parameter_grad_sums must declare parameters for explicit CP gradient SUM."
     )
 
+    if not hasattr(engine, "_cp_smoke_grad_sum_calls"):
+        setattr(engine, "_cp_smoke_grad_sum_calls", 0)
+    if not hasattr(engine, "_cp_smoke_grad_sum_stats"):
+        setattr(engine, "_cp_smoke_grad_sum_stats", [])
+    if getattr(grad_sum.reduce_cp_tp_parameter_grads, "_cp_smoke_grad_sum_wrapped", False):
+        return grad_sum.reduce_cp_tp_parameter_grads
 
-def _dict_assignments(tree: ast.AST) -> dict[str, ast.Dict]:
-    assignments: dict[str, ast.Dict] = {}
-    for node in ast.walk(tree):
-        value = None
-        targets: list[ast.AST] = []
-        if isinstance(node, ast.Assign):
-            value = node.value
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign):
-            value = node.value
-            targets = [node.target]
-        if not isinstance(value, ast.Dict):
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name):
-                assignments[target.id] = value
-    return assignments
+    original = grad_sum.reduce_cp_tp_parameter_grads
 
+    def wrapped_reduce(*, model, plan):
+        context_params, tensor_params = grad_sum._resolve_schedules(model=model, plan=plan)
+        original(model=model, plan=plan)
+        tensors = len(context_params)
+        nbytes = 0
+        for parameter in context_params:
+            grad = parameter.grad
+            if grad is None:
+                continue
+            local = grad.to_local() if hasattr(grad, "to_local") else grad
+            nbytes += int(local.numel() * local.element_size())
+        engine._cp_smoke_grad_sum_calls += 1
+        engine._cp_smoke_grad_sum_stats.append(
+            {
+                "buckets": 1 if tensors else 0,
+                "tensors": tensors,
+                "bytes": nbytes,
+                "tp_tensors": len(tensor_params),
+            }
+        )
 
-def _cp_module_config_value(node: ast.AST, dict_assignments: dict[str, ast.Dict]) -> ast.Dict | None:
-    value = None
-    if isinstance(node, ast.Assign) and any(_is_cp_module_config_target(target) for target in node.targets):
-        value = node.value
-    elif isinstance(node, ast.AnnAssign) and _is_cp_module_config_target(node.target):
-        value = node.value
-    if isinstance(value, ast.Dict):
-        return value
-    if isinstance(value, ast.Name):
-        return dict_assignments.get(value.id)
-    return None
-
-
-def _is_cp_module_config_target(node: ast.AST) -> bool:
-    if isinstance(node, ast.Name) and node.id == "CP_MODULE_CONFIG":
-        return True
-    return isinstance(node, ast.Attribute) and node.attr == "CP_MODULE_CONFIG"
+    wrapped_reduce._cp_smoke_grad_sum_wrapped = True  # type: ignore[attr-defined]
+    grad_sum.reduce_cp_tp_parameter_grads = wrapped_reduce  # type: ignore[assignment]
+    accumulation.reduce_cp_tp_parameter_grads = wrapped_reduce  # type: ignore[assignment]
+    return wrapped_reduce
 
 
-def _cp_module_update_names(node: ast.AST) -> set[str]:
-    if not isinstance(node, ast.Call):
-        return set()
-    if not isinstance(node.func, ast.Attribute) or node.func.attr != "update":
-        return set()
-    owner = node.func.value
-    if not isinstance(owner, ast.Name) or "cp_module_config" not in owner.id.lower():
-        return set()
-    names: set[str] = set()
-    for arg in node.args:
-        if not isinstance(arg, ast.Dict):
-            continue
-        for key in arg.keys:
-            literal = literal_string(key)
-            if literal is not None:
-                names.add(literal)
-    return names
+def assert_cp_parameter_grad_sum_executed(engine) -> None:
+    """Require at least one real non-empty CP parameter-gradient SUM."""
+    calls = int(getattr(engine, "_cp_smoke_grad_sum_calls", 0))
+    stats = list(getattr(engine, "_cp_smoke_grad_sum_stats", ()))
+    assert calls >= 1 and stats, "reduce_cp_tp_parameter_grads did not execute for CP gradient SUM."
+    latest = stats[-1]
+    assert latest["buckets"] > 0 and latest["tensors"] > 0 and latest["bytes"] > 0, (
+        "CP gradient SUM executed without reducing any CP-scheduled gradient tensor."
+    )

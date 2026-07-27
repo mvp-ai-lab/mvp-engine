@@ -69,9 +69,17 @@ Keep fields minimal until the task-specific implementation needs more.
 
 ## Engine Stub
 
-Register the engine and leave unknown behavior explicit:
+Register the engine and leave unknown behavior explicit. Current `Engine`
+abstract methods are `prepare_model`, `prepare_optimizer`, `prepare_scheduler`,
+and `prepare_dataloader`. After the parallel-core refactor, `prepare_model`
+must return the bound pair `(model, ParallelPlan)` that
+`parallelize_model(...)` produces.
 
 ```python
+import torch
+from torch.utils.data import DataLoader
+
+from mvp_engine.distributed import ParallelPlan
 from mvp_engine.engine import ENGINE_REGISTRY, Engine
 
 from ..configs.schema import <RecipeNamePascalCase>Config
@@ -81,11 +89,21 @@ from ..configs.schema import <RecipeNamePascalCase>Config
 class <RecipeNamePascalCase>Engine(Engine):
     ConfigClass = <RecipeNamePascalCase>Config
 
-    def prepare_model(self):
-        raise NotImplementedError("Implement recipe model construction.")
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
+        raise NotImplementedError("Implement recipe model construction and return (model, plan).")
+
+    def prepare_optimizer(self) -> torch.optim.Optimizer:
+        raise NotImplementedError("Implement recipe optimizer construction.")
+
+    def prepare_scheduler(self) -> torch.optim.lr_scheduler.LRScheduler:
+        raise NotImplementedError("Implement recipe scheduler construction.")
+
+    def prepare_dataloader(self, workflow: str = "train") -> DataLoader:
+        raise NotImplementedError("Implement recipe dataloader construction.")
 ```
 
-Implement every abstract method, but do not invent dataset/model logic.
+Define every abstract method so structure tests pass, but do not invent
+dataset/model logic.
 
 ## Test Customization
 

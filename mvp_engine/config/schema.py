@@ -1,6 +1,6 @@
 """Pydantic v2 schemas for the mvp-engine configuration."""
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -49,61 +49,61 @@ class BaseMeshConfig(BaseModel):
         return v
 
 
-class BaseMpPolicyConfig(BaseModel):
-    model_config = ConfigDict(frozen=False, extra="forbid")
+class BaseDataParallelConfig(BaseModel):
+    """Top-level DP plan semantics plus backend/provider argument buckets.
 
-    param_dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
-    reduce_dtype: Literal["float32", "float16", "bfloat16"] = "float32"
-    output_dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
-    cast_forward_inputs: bool = True
+    Fields are split into three tiers:
+    - top-level fields: core runtime/plan semantics;
+    - ``*_backend_args``: kwargs whose keys must match the PyTorch backend API;
+    - ``additional_args``: opaque mapping passed verbatim to the plan provider
+      for recipe/model scheme selection, never forwarded to the PyTorch runtime.
+    """
 
-
-class BaseFSDP2Config(BaseModel):
-    model_config = ConfigDict(frozen=False, extra="allow")
-
-    reshard_after_forward: bool | int | None = True
-    offload_policy: bool = False
-    mp_policy: BaseMpPolicyConfig = Field(default_factory=BaseMpPolicyConfig)
-    high_precision_modules: list[str] = []
-    target_classes: list[str] = []
-
-
-class BaseDDPConfig(BaseModel):
-    model_config = ConfigDict(frozen=False, extra="allow")
-
-
-class BaseTPConfig(BaseModel):
-    model_config = ConfigDict(frozen=False, extra="allow")
-
-    builtin_sequence_parallel: bool = False
-
-
-class BaseCPConfig(BaseModel):
-    model_config = ConfigDict(frozen=False, extra="allow")
-
-    implementation: Literal["ulysses", "ring", "usp"] = "ulysses"
-
-    attn_implementation: Literal["sdpa", "flash_attention_2"] = "flash_attention_2"
-    grad_sync: bool = True
-    grad_bucket_mb: int = Field(128, ge=1)
-    grad_reduce_dtype: Literal["same", "float32"] = "float32"
-    grad_sync_exclude: list[str] = Field(default_factory=list)
-
-
-class BaseBackendKwargsConfig(BaseModel):
     model_config = ConfigDict(frozen=False)
 
-    tp: BaseTPConfig = Field(default_factory=BaseTPConfig)
-    fsdp2: BaseFSDP2Config = Field(default_factory=BaseFSDP2Config)
-    ddp: BaseDDPConfig = Field(default_factory=BaseDDPConfig)
-    cp: BaseCPConfig = Field(default_factory=BaseCPConfig)
+    gradient_reduction: Literal["mean", "sum"] = "mean"
+    reduce_dtype: Literal["float32", "float16", "bfloat16"] = "float32"
+    gradient_reduction_interval: Literal["auto", "window"] | int = "auto"
+    prefetch: bool = False
+    ddp_backend_args: dict[str, Any] = Field(default_factory=dict)
+    fsdp_backend_args: dict[str, Any] = Field(default_factory=dict)
+    additional_args: dict[str, Any] = Field(default_factory=dict)
+
+
+class BaseTensorParallelConfig(BaseModel):
+    """Top-level TP plan semantics plus provider argument bucket.
+
+    TP exposes no PyTorch backend kwarg surface, so only top-level fields and
+    ``additional_args`` (provider-facing) are present.
+    """
+
+    model_config = ConfigDict(frozen=False)
+
+    sequence_parallel: bool = False
+    additional_args: dict[str, Any] = Field(default_factory=dict)
+
+
+class BaseContextParallelConfig(BaseModel):
+    """Top-level CP plan semantics plus provider argument bucket.
+
+    CP exposes no PyTorch backend kwarg surface, so only top-level fields and
+    ``additional_args`` (provider-facing) are present.
+    """
+
+    model_config = ConfigDict(frozen=False)
+
+    implementation: Literal["ulysses", "ring", "usp"] = "ulysses"
+    attn_implementation: Literal["sdpa", "flash_attention_2"] = "flash_attention_2"
+    additional_args: dict[str, Any] = Field(default_factory=dict)
 
 
 class BaseParallelConfig(BaseModel):
     model_config = ConfigDict(frozen=False)
 
     mesh: BaseMeshConfig = Field(default_factory=BaseMeshConfig)
-    backend_kwargs: BaseBackendKwargsConfig = Field(default_factory=BaseBackendKwargsConfig)
+    data_parallel: BaseDataParallelConfig = Field(default_factory=BaseDataParallelConfig)
+    tensor_parallel: BaseTensorParallelConfig = Field(default_factory=BaseTensorParallelConfig)
+    context_parallel: BaseContextParallelConfig = Field(default_factory=BaseContextParallelConfig)
 
 
 class BaseOptimConfig(BaseModel):
@@ -112,7 +112,7 @@ class BaseOptimConfig(BaseModel):
     lr: float = 1e-3
     weight_decay: float = 0.05
     gradient_accumulation_steps: int = Field(1, ge=1)
-    mixed_precision: Literal["fp32", "fp16", "bf16"] = "bf16"
+    mixed_precision: Literal["fp32", "bf16"] = "bf16"
     warmup_ratio: float = Field(0.1, ge=0.0, le=1.0)
     clip_grad_norm: Optional[float] = 5.0
 

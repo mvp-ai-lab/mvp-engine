@@ -13,73 +13,88 @@ ALLOWED_TP_MODES = {"col", "row"}
 ALLOWED_SP_MODES = {"sequence"}
 
 
-def test_file_structure(recipe_root: Path) -> None:
-    """Verify model-local SP plan wiring can be discovered by the runtime."""
-    asserts_path = recipe_root / "tests" / "skills" / "sequence-parallel" / "asserts.py"
-    model_files = sorted((recipe_root / "model").rglob("*.py"))
-    assert asserts_path.exists(), f"Missing recipe-local skill assertions: {asserts_path}"
-    assert model_files, "Recipe must have model/*.py files, or this assertion should be adapted."
+def _recipe_python_sources(recipe_root: Path) -> str:
+    roots = [recipe_root / "model", recipe_root / "engine", recipe_root]
+    files: list[Path] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        if root.is_file() and root.suffix == ".py":
+            files.append(root)
+            continue
+        files.extend(sorted(root.rglob("*.py")))
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in files:
+        resolved = path.resolve()
+        if resolved in seen or "tests" in path.parts:
+            continue
+        seen.add(resolved)
+        unique.append(path)
+    return "\n".join(path.read_text(encoding="utf-8") for path in unique)
 
-    model_source = "\n".join(path.read_text(encoding="utf-8") for path in model_files)
+
+def test_file_structure(recipe_root: Path) -> None:
+    """Verify model/engine SP plan wiring can be discovered by the runtime."""
+    asserts_path = recipe_root / "tests" / "skills" / "sequence-parallel" / "asserts.py"
+    assert asserts_path.exists(), f"Missing recipe-local skill assertions: {asserts_path}"
+
+    recipe_source = _recipe_python_sources(recipe_root)
+    assert recipe_source.strip(), "Recipe must have model/ or engine/*.py files, or this assertion should be adapted."
+
     config_source = "\n".join(
         path.read_text(encoding="utf-8")
         for path in sorted((recipe_root / "configs").glob("*"))
         if path.suffix in {".py", ".yaml", ".yml"}
     )
 
-    assert "TP_MODULE_CONFIG" in model_source, "Sequence parallel requires an existing TP_MODULE_CONFIG."
-    assert "SEQUENCE_PARALLEL" in model_source, (
-        "Bind SEQUENCE_PARALLEL_MODULE_CONFIG or SEQUENCE_PARALLEL_SEQUENCE_DIM on the top-level model class."
+    assert "build_tp_plan_spec" in recipe_source or "TPPlanSpec" in recipe_source, (
+        "Sequence parallel requires ParallelPlanProvider.build_tp_plan_spec / TPPlanSpec."
     )
-    assert "builtin_sequence_parallel" in config_source, (
-        "Config must expose parallel.backend_kwargs.tp.builtin_sequence_parallel for SP activation."
+    assert '"sequence"' in recipe_source or "'sequence'" in recipe_source, (
+        "TPPlanSpec must include at least one sequence placement."
+    )
+    assert "sequence_parallel" in recipe_source, (
+        "Recipe must enable tensor_parallel.sequence_parallel in the plan config passed to parallelize_model."
     )
     assert "mesh.sequence" not in config_source, (
-        "Do not add a parallel.mesh.sequence dimension; SP must reuse parallel.mesh.tensor."
+        "SP reuses parallel.mesh.tensor; configs should not define parallel.mesh.sequence."
     )
-    assert "sequence_parallel_module_config" not in config_source.lower(), (
-        "Do not move sequence-parallel module plans into YAML/config."
+    assert "TPPlacement" in recipe_source or "TPAction" in recipe_source, (
+        "Recipe SP plan must use TPPlacement / TPAction sequence styles in build_tp_plan_spec."
     )
 
 
 def test_config_structure(config) -> None:
-    """Verify mesh and backend config can activate SP safely."""
-    tp_backend_kwargs = config.parallel.backend_kwargs.tp
-    assert hasattr(tp_backend_kwargs, "builtin_sequence_parallel"), (
-        "parallel.backend_kwargs.tp.builtin_sequence_parallel must be available in the config schema."
-    )
-    assert isinstance(tp_backend_kwargs.builtin_sequence_parallel, bool), (
-        "parallel.backend_kwargs.tp.builtin_sequence_parallel must be a bool."
-    )
+    """Verify mesh config can activate SP safely with an active tensor mesh."""
     assert isinstance(config.parallel.mesh.tensor, int), "parallel.mesh.tensor must be an int."
     assert isinstance(config.parallel.mesh.shard, int), "parallel.mesh.shard must be an int."
-
-    if tp_backend_kwargs.builtin_sequence_parallel:
-        assert config.parallel.mesh.tensor > 1 or config.parallel.mesh.tensor == -1, (
-            "parallel.backend_kwargs.tp.builtin_sequence_parallel=true requires parallel.mesh.tensor > 1 or -1."
-        )
-        assert config.parallel.mesh.shard != 1, (
-            "This repo requires FSDP2 shard > 1 when parallel.backend_kwargs.tp.builtin_sequence_parallel=true."
-        )
+    # sequence_parallel lives on the plan config dict, not mesh YAML. When smoke enables SP,
+    # mesh must still satisfy TP/SP + FSDP co-requirements.
+    if config.parallel.mesh.tensor > 1 or config.parallel.mesh.tensor == -1:
+        assert config.parallel.mesh.shard != 1, "This repo requires FSDP2 shard > 1 when tensor mesh is active for SP."
 
 
 def test_engine_structure(engine_class: type) -> None:
-    """Verify the engine reaches the shared TP/SP runtime path."""
+    """Verify the engine reaches the shared TP/SP runtime path with a plan provider."""
     source = textwrap.dedent(inspect.getsource(engine_class.prepare_model))
     tree = ast.parse(source)
     calls = [ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)]
 
     assert any(name.endswith("parallelize_model") for name in calls), (
-        "prepare_model must call parallelize_model(...) so the runtime can discover TP/SP plans."
+        "prepare_model must call parallelize_model(...) so the runtime can apply TP/SP plans."
     )
-    assert "config.parallel.backend_kwargs" in source or "self.config.parallel.backend_kwargs" in source, (
-        "prepare_model must pass config.parallel.backend_kwargs into parallelize_model(...)."
+    assert "provider" in source, "prepare_model must pass provider=... into parallelize_model(...)."
+    assert "sequence_parallel" in source or "tensor_parallel" in source or "provider" in source, (
+        "prepare_model must wire tensor_parallel.sequence_parallel plan config (or equivalent provider path)."
     )
 
 
 def assert_before_train_end(engine) -> None:
     """After setup, verify an SP-active smoke run produced TP/SP-compatible state."""
-    if not engine.config.parallel.backend_kwargs.tp.builtin_sequence_parallel:
+    plan = getattr(engine, "parallel_plan", None)
+    tp_plan = getattr(plan, "tp", None) if plan is not None else None
+    if tp_plan is None or not getattr(tp_plan.parallel_args, "sequence_parallel", False):
         return
 
     if hasattr(engine, "parallel_mesh"):
@@ -91,29 +106,21 @@ def assert_before_train_end(engine) -> None:
 
     assert tp_size > 1, "SP-active smoke run must use tensor mesh size > 1."
     assert shard_size != 1, "SP-active smoke run must use FSDP2 shard > 1."
+    assert tp_plan.rules, "SP-active smoke run must use a non-empty TPPlan."
+
+    has_sequence = False
+    for rule in tp_plan.rules:
+        placements = getattr(rule.action, "placements", ())
+        assert placements, f"TP rule {getattr(rule, 'name', '<unnamed>')} must have placements."
+        styles = {placement.style for placement in placements}
+        assert styles <= (ALLOWED_TP_MODES | ALLOWED_SP_MODES), (
+            f"TP/SP rule {getattr(rule, 'name', '<unnamed>')} must use only "
+            f"{sorted(ALLOWED_TP_MODES | ALLOWED_SP_MODES)} unless this assertion is adapted."
+        )
+        if "sequence" in styles:
+            has_sequence = True
+    assert has_sequence, "tensor_parallel.sequence_parallel requires at least one sequence placement."
 
     model = engine.unwrapped_model if hasattr(engine, "unwrapped_model") else engine.model
-    tp_config = getattr(model.__class__, "TP_MODULE_CONFIG", None)
-    sp_config = getattr(model.__class__, "SEQUENCE_PARALLEL_MODULE_CONFIG", {})
-    sequence_dim = getattr(model.__class__, "SEQUENCE_PARALLEL_SEQUENCE_DIM", 1)
-
-    assert isinstance(tp_config, dict) and tp_config, "SP-active smoke run must use a non-empty TP_MODULE_CONFIG."
-    assert isinstance(sp_config, dict), "SEQUENCE_PARALLEL_MODULE_CONFIG must be a dict when present."
-    assert isinstance(sequence_dim, int), "SEQUENCE_PARALLEL_SEQUENCE_DIM must be an int."
-
-    for module_name, plan in tp_config.items():
-        assert isinstance(module_name, str) and module_name, "TP_MODULE_CONFIG keys must be runtime class names."
-        assert isinstance(plan, dict) and plan, f"TP plan for {module_name} must be a non-empty dict."
-        assert set(plan.values()) <= ALLOWED_TP_MODES, (
-            f"TP plan for {module_name} must use only {sorted(ALLOWED_TP_MODES)} unless this assertion is adapted."
-        )
-
-    for module_name, plan in sp_config.items():
-        assert isinstance(module_name, str) and module_name, "SP config keys must be runtime class names."
-        assert isinstance(plan, dict) and plan, f"SP plan for {module_name} must be a non-empty dict."
-        assert set(plan.values()) <= ALLOWED_SP_MODES, (
-            f"SP plan for {module_name} must use only {sorted(ALLOWED_SP_MODES)} unless this assertion is adapted."
-        )
-
     has_dtensor_param = any(hasattr(param, "to_local") for param in model.parameters())
     assert has_dtensor_param, "SP-active smoke run did not produce any DTensor parameters."

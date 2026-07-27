@@ -4,7 +4,7 @@ Test metadata:
 - id: cp.smoke.attention_dispatch
 - layer: smoke
 - applies_when:
-  - attention dispatch cannot be proven by CP_MODULE_CONFIG source metadata
+  - attention dispatch cannot be proven by CPPlanSpec selector source metadata
 - resources:
   gpu: true when the real model forward path is accelerator-only
 - installs_to:

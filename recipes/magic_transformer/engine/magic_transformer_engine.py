@@ -8,14 +8,14 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, DistributedSampler
 
-from mvp_engine.distributed.parallelize import parallelize_model
+from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import OptimKit
 from mvp_engine.utils.log import logger
 
 from ..configs.schema import MagicTransformerConfig
 from ..dataset import InfiniteDistributedSampler, build_dataset
-from ..model import build_magic_transformer_model
+from ..model import MagicTransformerParallelPlanProvider, build_magic_transformer_model
 
 
 class TrainBatch(TypedDict):
@@ -68,18 +68,13 @@ class MagicTransformerEngine(Engine):
             persistent_workers=int(self.config.data.num_workers) > 0,
         )
 
-    def prepare_model(self) -> torch.nn.Module:
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
         """Build the recipe model and adapt it to the configured mesh."""
         model = build_magic_transformer_model(self.config.model).to(self.device)
         logger.info(f" - Model name: {model.__class__.__name__}")
 
-        parallelized_model = parallelize_model(
-            model,
-            parallel_mesh=self.parallel_mesh,
-            backend_kwargs=self.config.parallel.backend_kwargs.model_dump(),
-        )
-
-        return parallelized_model
+        provider = MagicTransformerParallelPlanProvider()
+        return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Build the AdamW optimizer for all trainable parameters."""

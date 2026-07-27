@@ -25,34 +25,43 @@ def _load_hook():
         sys.path.pop(0)
 
 
-def _engine(calls: int = 0):
+def _engine(calls: int = 0, last_end: int = 0):
     return SimpleNamespace(
-        config=SimpleNamespace(
-            parallel=SimpleNamespace(backend_kwargs=SimpleNamespace(cp=SimpleNamespace(grad_sync=True)))
-        ),
+        config=SimpleNamespace(parallel=SimpleNamespace(mesh=SimpleNamespace(context=2))),
         parallel_mesh=SimpleNamespace(cp=SimpleNamespace(world_size=2)),
-        _cp_smoke_grad_sync_calls=calls,
-        _cp_smoke_grad_sync_stats=[{"buckets": 1, "tensors": 2, "bytes": 8}] if calls else [],
+        parallel_plan=SimpleNamespace(
+            cp=SimpleNamespace(parameter_grad_sums=(object(),)),
+        ),
+        _cp_smoke_grad_sum_calls=calls,
+        _cp_smoke_grad_sum_calls_at_last_step_end=last_end,
+        _cp_smoke_grad_sum_stats=[{"buckets": 1, "tensors": 2, "bytes": 8}] if calls else [],
     )
 
 
-def test_prior_sync_does_not_hide_missing_current_sync() -> None:
+def test_missing_window_close_reduce_is_rejected() -> None:
     hook = _load_hook()
-    engine = _engine(calls=1)
+    engine = _engine(calls=0, last_end=0)
     ctx = SimpleNamespace(is_step_end=True)
-    hook.assert_optimizer_step_start(engine, ctx)
     with pytest.raises(AssertionError, match="exactly once"):
-        hook.assert_optimizer_step_end(engine, ctx)
+        hook.assert_optimizer_step_start(engine, ctx)
 
 
-def test_current_sync_increment_passes() -> None:
+def test_window_close_reduce_then_stable_optimizer_step_passes() -> None:
     hook = _load_hook()
-    engine = _engine(calls=1)
+    engine = _engine(calls=1, last_end=0)
     ctx = SimpleNamespace(is_step_end=True)
     hook.assert_optimizer_step_start(engine, ctx)
-    engine._cp_smoke_grad_sync_calls += 1
-    engine._cp_smoke_grad_sync_stats.append({"buckets": 1, "tensors": 2, "bytes": 8})
     hook.assert_optimizer_step_end(engine, ctx)
+
+
+def test_extra_reduce_during_optimizer_step_is_rejected() -> None:
+    hook = _load_hook()
+    engine = _engine(calls=1, last_end=0)
+    ctx = SimpleNamespace(is_step_end=True)
+    hook.assert_optimizer_step_start(engine, ctx)
+    engine._cp_smoke_grad_sum_calls += 1
+    with pytest.raises(AssertionError, match="must not re-run"):
+        hook.assert_optimizer_step_end(engine, ctx)
 
 
 def test_non_boundary_optimizer_step_is_rejected() -> None:

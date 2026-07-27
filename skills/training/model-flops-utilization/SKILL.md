@@ -82,6 +82,11 @@ logs.update(
 
 `build_log()` may return `{}` when the device peak cannot be resolved.
 
+Runtime peak resolution uses `MFUKit.PEAK_TFLOPS_BY_DEVICE_AND_PRECISION` (and
+optional configured peak), not the CSV. Base engine
+`optim.mixed_precision` is `bf16` or `fp32` only. Prefer dense peaks for
+standard MFU unless structured sparsity is actually enabled.
+
 ## Validation
 
 ### Soft Validation
@@ -109,4 +114,4 @@ wiring but not reported metric accuracy.
 - `skills/kit/mfu-kit/SKILL.md`: kit API guide.
 - `references/flops_formulas.md`: model FLOPs formulas.
 - `references/distributed_mfu.md`: distributed scope and effective precision.
-- `references/hardware_peak_flops.csv`: known hardware peak table.
+- `references/hardware_peak_flops.csv`: extended human peak table (not auto-loaded).

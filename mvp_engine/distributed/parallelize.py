@@ -1,186 +1,67 @@
-from typing import Any, Dict
+"""Build, preflight, apply, and bind immutable parallel plans."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 import torch.nn as nn
-from omegaconf import OmegaConf
-from torch.distributed.fsdp import CPUOffloadPolicy
 
-from mvp_engine.distributed.parallel_mesh import ParallelMesh
-from mvp_engine.utils.log import logger
-
-
-def _set_default_kwargs(kwargs: Dict, key: str, value: Any) -> Dict:
-    """Set default value for a key in kwargs dictionary if not already present.
-
-    Args:
-        kwargs: The dictionary to update.
-        key: The key to check and potentially set.
-        value: The default value to set if key is not present.
-
-    Returns:
-        The updated kwargs dictionary.
-    """
-    if key not in kwargs:
-        kwargs[key] = value
-    return kwargs
+from .core.binding import establish_model_plan_binding, is_model_bound
+from .core.builder import build_parallel_plan
+from .core.mesh import ParallelMesh
+from .core.plan import ParallelPlan
+from .core.provider import ParallelPlanProvider, require_parallel_plan_provider
+from .cp import plan as cp_plan
+from .cp.cp import apply_cp_plan
+from .dp import _ddp_plan as ddp_plan
+from .dp import _fsdp_plan as fsdp_plan
+from .dp.ddp import apply_ddp_plan
+from .dp.fsdp import apply_fsdp_plan
+from .tp import plan as tp_plan
+from .tp.tp import apply_tp_plan
 
 
 def parallelize_model(
     model: nn.Module,
-    parallel_mesh: ParallelMesh,
-    backend_kwargs: Dict = None,
-) -> nn.Module:
-    """Parallelize a neural network model using specified distributed backend.
+    mesh: ParallelMesh,
+    config: Mapping[str, Any],
+    provider: ParallelPlanProvider,
+) -> tuple[nn.Module, ParallelPlan]:
+    """Return the only valid model/plan pair for a parallelized model.
 
-    Supports multiple parallelization strategies including DistributedDataParallel (DDP)
-    and Fully Sharded Data Parallel v2 (FSDP2). The function automatically configures
-    backend-specific parameters with sensible defaults.
-
-    Args:
-        model: The neural network model to parallelize.
-        parallel_mesh: Parallel mesh object containing device topology and role accessors.
-        backend_kwargs: Backend-specific configuration dictionary.
-
-            For DDP:
-                - device_mesh: DeviceMesh for data parallel dimension (auto-set from parallel_mesh.ddp.mesh)
-                - Additional kwargs passed to DistributedDataParallel constructor
-
-            For FSDP2:
-                - target_classes: List of module class names to wrap with FSDP2 (default: [])
-                - mesh: DeviceMesh for data parallel dimension (auto-set from parallel_mesh.fsdp.mesh)
-                - reshard_after_forward: Resharding strategy (default: None)
-                - mp_policy: Mixed precision policy (default: None)
-                - high_precision_modules / high_precision_mp_policy:
-                  parsed and handled inside fsdp2.py
-                - Additional kwargs passed to fully_shard()
-
-            For Tensor Parallel and TP built-in Sequence Parallel (if tensor mesh is active):
-                - tp.builtin_sequence_parallel: Enables sequence parallel layouts on the tensor mesh before FSDP2
-                  (default: False)
-
-            For Context Parallel:
-                - cp.implementation: ulysses, ring, or usp, with ulysses as the default
-                - cp.attn_implementation: The attention implementation to use,
-                  either sdpa or flash_attention_2 (default: flash_attention_2)
-                - cp.grad_sync: Whether to synchronize gradients across devices (default: True)
-
-    Returns:
-        The parallelized model wrapped with the specified backend.
-
-    Raises:
-        NotImplementedError: If the specified backend is not supported.
+    The plan is fully bound and every backend capability is checked before the
+    first model or global-runtime mutation.
     """
+    if is_model_bound(model):
+        raise ValueError("Model is already bound to a parallel plan.")
+    provider = require_parallel_plan_provider(provider)
+    plan = build_parallel_plan(model, mesh, config, provider)
+    _preflight(model, plan)
 
-    if backend_kwargs is None:
-        backend_kwargs = {}
-
-    # Hydra configs are often DictConfig/ListConfig objects in struct mode.
-    # Convert them to plain Python containers before we inject backend defaults.
-    if OmegaConf.is_config(backend_kwargs):
-        backend_kwargs = OmegaConf.to_container(backend_kwargs, resolve=True)
-
-    backend_kwargs = dict(backend_kwargs)
-    ddp_role = parallel_mesh.ddp
-    fsdp_role = parallel_mesh.fsdp
-    tp_role = parallel_mesh.tp
-    cp_role = parallel_mesh.cp
-    shard_role = parallel_mesh.role("shard") if parallel_mesh.has_dim("shard") else None
-
-    tp_backend_kwargs = dict(backend_kwargs.pop("tp", {}))
-    tp_backend_kwargs.setdefault("builtin_sequence_parallel", False)
-    if tp_backend_kwargs["builtin_sequence_parallel"] and not tp_role.active:
-        raise ValueError("TP builtin sequence parallel requires an active tensor mesh with parallel.mesh.tensor > 1.")
-
-    if tp_backend_kwargs["builtin_sequence_parallel"] and cp_role.active:
-        raise ValueError("TP builtin sequence parallel is not compatible with context parallel.")
-
-    cp_backend_kwargs = dict(backend_kwargs.pop("cp", {}))
-    cp_backend_kwargs.setdefault("implementation", "ulysses")
-    cp_backend_kwargs.setdefault("attn_implementation", "flash_attention_2")
-    cp_backend_kwargs.setdefault("grad_sync", True)
-
-    shard_active = shard_role is not None and shard_role.active
-    if not shard_active and not tp_role.active and not cp_role.active:
-        # For Pure DDP: [N, 1, 1]
-        from torch.nn.parallel import DistributedDataParallel
-
-        logger.info(f"Wrapping {model.__class__.__name__} with DistributedDataParallel...")
-        backend_kwargs = backend_kwargs.get("ddp", {})
-        backend_kwargs = _set_default_kwargs(backend_kwargs, "device_mesh", ddp_role.mesh)
-        parallelized_model = DistributedDataParallel(model, **backend_kwargs)
+    parallelized_model = model
+    if plan.cp is not None:
+        apply_cp_plan(model, mesh.cp.mesh, plan.cp)
+    if plan.tp is not None:
+        apply_tp_plan(model, mesh.tp.mesh, plan.tp)
+    if isinstance(plan.dp, fsdp_plan.FSDPPlan):
+        parallelized_model = apply_fsdp_plan(model, mesh.fsdp.mesh, plan.dp)
     else:
-        # For FSDP2: [N, M, ...]
-        if not shard_active and (tp_role.active or cp_role.active):
-            raise ValueError(
-                f"Invalid device mesh shape {parallel_mesh.device_mesh.shape}. "
-                "Tensor/context parallel should be used with FSDP rather than the pure DDP"
-            )
+        parallelized_model = apply_ddp_plan(model, mesh.ddp.mesh, mesh.ddp.group, mesh.ddp.world_size, plan.dp)
+    establish_model_plan_binding(parallelized_model, plan)
+    return parallelized_model, plan
 
-        from mvp_engine.distributed.fsdp2 import parallelize_model_with_fsdp2
 
-        fsdp2_mesh = fsdp_role.mesh
-        cp_mesh = cp_role.mesh
-        if cp_role.active:
-            if cp_backend_kwargs["implementation"] not in ["ulysses"]:
-                raise NotImplementedError(
-                    f"Context parallel implementation {cp_backend_kwargs['implementation']} is not supported."
-                )
-            if cp_backend_kwargs["attn_implementation"] not in ["sdpa", "flash_attention_2"]:
-                raise NotImplementedError(
-                    "Context parallel attention implementation "
-                    f"{cp_backend_kwargs['attn_implementation']} is not supported."
-                )
+def _preflight(model: nn.Module, plan: ParallelPlan) -> None:
+    if plan.tp is not None:
+        tp_plan.validate_tp_plan(plan.mesh.tp.mesh, plan.tp)
+    if plan.cp is not None:
+        cp_plan.validate_cp_plan(plan.mesh.cp.mesh, plan.cp)
+    if isinstance(plan.dp, fsdp_plan.FSDPPlan):
+        fsdp_plan.validate_fsdp_plan(plan.mesh.fsdp.mesh, plan.dp)
+    else:
+        ddp_plan.validate_ddp_plan(plan.mesh.ddp.mesh, plan.mesh.ddp.world_size, plan.dp)
+    plan.validate()
 
-            from mvp_engine.distributed.cp import (
-                parallelize_model_with_context_parallel,
-            )
 
-            parallelize_model_with_context_parallel(model, cp_mesh, cp_backend_kwargs)
-
-        tp_mesh = tp_role.mesh
-
-        if tp_mesh is not None and tp_role.active:
-            from mvp_engine.distributed.tp import parallelize_model_with_tensor_parallel
-
-            logger.info(f"Wrapping {model.__class__.__name__} with Tensor Parallel...")
-
-            parallelize_model_with_tensor_parallel(
-                model,
-                tp_mesh,
-                sequence_parallel=tp_backend_kwargs.get("builtin_sequence_parallel", False),
-            )
-
-        parallelized_model = model
-        if fsdp2_mesh is not None and shard_active:
-            logger.info(f"Wrapping {model.__class__.__name__} with FSDP2...")
-            backend_kwargs = backend_kwargs.get("fsdp2", {})
-            backend_kwargs = _set_default_kwargs(backend_kwargs, "target_classes", [])
-            backend_kwargs = _set_default_kwargs(backend_kwargs, "mesh", fsdp2_mesh)
-            backend_kwargs = _set_default_kwargs(backend_kwargs, "reshard_after_forward", True)
-            backend_kwargs = _set_default_kwargs(
-                backend_kwargs,
-                "mp_policy",
-                {
-                    "param_dtype": "bfloat16",
-                    "reduce_dtype": "float32",
-                    "output_dtype": "bfloat16",
-                },
-            )
-
-            # Map the config-level boolean to PyTorch's composable FSDP2 policy object.
-            if backend_kwargs.pop("offload_policy", False):
-                backend_kwargs["offload_policy"] = CPUOffloadPolicy()
-
-            parallelized_model = parallelize_model_with_fsdp2(model, backend_kwargs)
-
-        if cp_role.active and cp_backend_kwargs["grad_sync"]:
-            from mvp_engine.distributed.cp import attach_cp_grad_sync
-
-            attach_cp_grad_sync(
-                parallelized_model,
-                cp_mesh,
-                bucket_mb=cp_backend_kwargs.get("grad_bucket_mb", 128),
-                reduce_dtype=cp_backend_kwargs.get("grad_reduce_dtype", "float32"),
-                exclude=cp_backend_kwargs.get("grad_sync_exclude", []),
-            )
-
-    return parallelized_model
+__all__ = ["parallelize_model"]

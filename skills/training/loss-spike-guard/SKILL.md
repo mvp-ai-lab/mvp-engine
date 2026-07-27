@@ -23,10 +23,10 @@ Identify these before editing:
 - target recipe path;
 - config schema and YAML configs;
 - engine `prepare_optimizer()` or initialization path;
-- engine `forward_step()` and `backward_step()` loss shape;
+- engine `forward_step()`, `loss_step()`, and `backward_step()` loss shape;
 - whether `outputs["loss"]` is scalar or unreduced per-token loss;
 - if using token-normalized training, where `TokenNormedLossKit` accumulates the
-  micro-batch loss sum;
+  micro-batch loss sum (prefer `LLMEngine.loss_step`);
 - distributed context used for scalar reductions;
 - recipe-local `tests/test_structure.py` and `tests/test_smoke.py`.
 
@@ -40,13 +40,13 @@ from the recipe.
 Search the recipe first:
 
 ```bash
-rg -n "LossGuard|loss_spike|loss_sum|effective_token|backward_step|gradient_accumulation" recipes/<recipe>
+rg -n "LossGuard|TokenNormedLossGuard|loss_spike|loss_sum|effective_token|loss_step|backward_step|gradient_accumulation" recipes/<recipe>
 ```
 
 Find:
 
 - where optimizer-related state is initialized;
-- where micro-batch loss is converted into `ctx.loss`;
+- where micro-batch loss is converted into `ctx.loss` (`loss_step`);
 - whether token loss is accumulated through `TokenNormedLossKit`;
 - where metrics consume loss sums or scalar loss values;
 - where distributed token/loss reductions already happen;
@@ -80,8 +80,10 @@ defaults.
 
 Use the shared loss-kit guard implementations:
 
-- `LossGuard` for scalar losses;
-- `PerTokenLossGuard` only when the recipe uses unreduced per-token loss sums.
+- `LossGuard` / `LossKit` for scalar losses;
+- `TokenNormedLossGuard` for unreduced per-token loss sums (constructed
+  internally by `TokenNormedLossKit`; do not use a removed
+  `PerTokenLossGuard` name).
 
 Read `references/guard_logic.md` before implementing or changing the check
 semantics in `mvp_engine/kit/loss/loss.py` or
@@ -89,32 +91,53 @@ semantics in `mvp_engine/kit/loss/loss.py` or
 
 ### 4. Wire The Engine
 
-Create the guard during engine initialization or another path that runs before
-the first training step:
+**Scalar path (`LossKit`):** create the guard during engine initialization or
+another path that runs before the first training step:
 
 ```python
 self.loss_kit.build_loss_guard(...)
 ```
 
-For token-normalized per-token loss, use `self.token_loss_kit.build_loss_guard(...)`.
+**Token-normalized path (`TokenNormedLossKit`):** pass spike config into the kit
+constructor; the kit always builds an internal `TokenNormedLossGuard` (no-op when
+`spike_multiplier` is `None`). Do not call `build_loss_guard` on the token kit.
 
-In `backward_step()`, call `self.loss_kit.guard_loss(...)` or
-`self.token_loss_kit.guard_loss(...)` before backward and before final metric
-updates for the current micro-batch. `guard_loss(...)`
-returns `True` when the loss should participate in backward.
+```python
+self.token_loss_kit = TokenNormedLossKit(
+    device=self.device,
+    parallel_mesh=self.parallel_mesh,
+    spike_multiplier=...,
+    spike_window_size=...,
+    spike_min_history=...,
+)
+```
+
+Prefer calling the guard from `loss_step()` (before `accumulate_microbatch` and
+before base `backward_step` uses `ctx.loss`). `guard_loss(...)` returns `True`
+when the loss should participate in backward.
 
 For scalar loss, skip by zeroing the backward loss and the logged micro-batch
 loss contribution.
 
-For per-token loss, call the guard with local loss sum and local supervised token
-count, then zero the local loss sum and backward loss when the guard returns
-`False`. Do not set token count to zero unless the recipe already treats skipped
-samples as removed from denominators.
+For per-token loss with `TokenNormedLossKit`, call:
 
-When the recipe uses `TokenNormedLossKit`, zero `local_micro_loss_sum` before
-calling `TokenNormedLossKit.accumulate_microbatch(...)`; keep token counts
-unchanged unless the recipe explicitly removes skipped samples from the
-normalization denominator.
+```python
+if not self.token_loss_kit.guard_loss(loss_sum, effective_tokens, step=ctx.step_before):
+    # LLMEngine engine policy: zero loss, keep a unit effective-token count.
+    loss_sum = loss_sum * 0.0
+    effective_tokens = 1
+ctx.loss = self.token_loss_kit.accumulate_microbatch(
+    loss_sum=loss_sum,
+    effective_tokens=effective_tokens,
+    total_tokens=total_tokens,
+)
+```
+
+`LLMEngine` implements this skip policy deliberately: zero loss contribution with
+`effective_tokens=1` so the accumulation window stays reducible. Recipes that
+override `loss_step` may choose different skip accounting, but must keep
+`global_effective_tokens > 0` after reduction. `total_tokens` stays the real
+batch total.
 
 ### 5. Preserve Training Semantics
 
@@ -122,9 +145,10 @@ Do not change unrelated behavior:
 
 - gradient accumulation step advancement;
 - scaler, clipping, optimizer, and scheduler order;
-- zero-token behavior;
+- zero-token behavior beyond the documented skip policy;
 - metric accumulation boundaries;
-- distributed reductions unrelated to the guard.
+- distributed reductions unrelated to the guard;
+- token SUM path: no `backward_divisor` / provisional loss.
 
 Spike losses should not update the guard history. Warmup and non-spike losses
 should update it.
@@ -146,7 +170,11 @@ Review the modified recipe without running tests:
 - zero-token micro-batches do not trigger skip;
 - skipped micro-batches zero loss contribution before backward and before final
   metric updates;
-- no repo-wide loss-guard logic was added to `mvp_engine/`;
+- for `LLMEngine` / recommended token path, skipped micro-batches accumulate
+  zero loss with `effective_tokens=1` (engine policy);
+- token guards come from `TokenNormedLossKit` (internal `TokenNormedLossGuard`);
+  scalar guards from `LossKit.build_loss_guard`; do not reimplement skip logic
+  in recipes or outside `mvp_engine/kit/loss/`;
 - structure or smoke checks are not reported as completed skip-impact validation.
 
 ### Hard Validation
@@ -171,7 +199,7 @@ pytest recipes/<recipe>/tests/test_smoke.py -q
 
 - State whether scalar or per-token guard wiring was used.
 - State which config, YAML, guard, and engine files changed.
-- State where skipped micro-batches are zeroed.
+- State where skipped micro-batches are zeroed (and unit-token policy if used).
 - Report soft validation and hard validation status.
 - Call out any remaining gap, such as no distributed environment for per-token
   global reduction validation.

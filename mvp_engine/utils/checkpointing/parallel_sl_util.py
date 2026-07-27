@@ -10,7 +10,6 @@ import torch.distributed as dist
 import torch.distributed.checkpoint as dcp
 from safetensors.torch import load_file, save_file
 from torch import nn
-from torch.distributed import DeviceMesh
 from torch.distributed.checkpoint.state_dict import (
     StateDictOptions,
     get_model_state_dict,
@@ -19,9 +18,10 @@ from torch.distributed.checkpoint.state_dict import (
     set_optimizer_state_dict,
 )
 
+from mvp_engine.distributed.core.plan import ParallelPlan
 from mvp_engine.distributed.utils import get_rank, is_main_process
+from mvp_engine.optim import GradientScaler
 from mvp_engine.utils.log import simple_info
-from mvp_engine.utils.training import GradientScaler
 
 OPTIM_STATE_KEY = "state"
 HF_MODEL_DIRNAME = "hf_model"
@@ -38,21 +38,14 @@ def _get_checkpoint_process_group():
     return None
 
 
-def _infer_checkpoint_backend(mesh: DeviceMesh) -> str:
-    """Infer whether checkpoint IO should use the DDP or FSDP2 path from the mesh."""
-    mesh_dim_names = mesh.mesh_dim_names or ()
-
-    if "shard" in mesh_dim_names and mesh["shard"].size() > 1:
-        return "fsdp2"
-    if "tensor" in mesh_dim_names and mesh["tensor"].size() > 1:
-        return "fsdp2"
-
-    mesh_shape = tuple(mesh.shape)
-    if len(mesh_shape) <= 1:
-        return "ddp"
-    if any(dim_size > 1 for dim_size in mesh_shape[1:]):
-        return "fsdp2"
-    return "ddp"
+def _checkpoint_backend(plan: ParallelPlan) -> str:
+    """Resolve checkpoint I/O from the complete applied parallel plan."""
+    if not isinstance(plan, ParallelPlan):
+        raise TypeError("Checkpoint I/O requires a concrete ParallelPlan.")
+    plan.validate()
+    if not plan.binding_id:
+        raise ValueError("Checkpoint I/O requires an applied and bound ParallelPlan.")
+    return plan.data_parallel_backend
 
 
 def _get_accelerator_rng_state() -> tuple[str | None, torch.Tensor | None]:
@@ -151,8 +144,8 @@ def _normalize_hf_state_dict(state_dict: dict[str, Any]) -> dict[str, torch.Tens
     return normalized
 
 
-def _get_hf_model_state_dict(mesh: DeviceMesh, model: nn.Module) -> dict[str, torch.Tensor]:
-    backend = _infer_checkpoint_backend(mesh)
+def _get_hf_model_state_dict(plan: ParallelPlan, model: nn.Module) -> dict[str, torch.Tensor]:
+    backend = _checkpoint_backend(plan)
     if backend == "ddp":
         base_model = _get_base_model(model)
         if hasattr(base_model, "module"):
@@ -168,8 +161,8 @@ def _get_hf_model_state_dict(mesh: DeviceMesh, model: nn.Module) -> dict[str, to
     return _normalize_hf_state_dict(get_model_state_dict(model, options=options))
 
 
-def _save_hf_checkpoint(mesh: DeviceMesh, checkpoint_dir: Path, model: nn.Module, prefix: str) -> None:
-    state_dict = _get_hf_model_state_dict(mesh, model)
+def _save_hf_checkpoint(plan: ParallelPlan, checkpoint_dir: Path, model: nn.Module, prefix: str) -> None:
+    state_dict = _get_hf_model_state_dict(plan, model)
     if not is_main_process():
         return
 
@@ -178,10 +171,10 @@ def _save_hf_checkpoint(mesh: DeviceMesh, checkpoint_dir: Path, model: nn.Module
     save_file(state_dict, str(hf_checkpoint_dir / "model.safetensors"))
 
 
-def _load_hf_checkpoint(mesh: DeviceMesh, checkpoint_dir: Path, model: nn.Module, prefix: str) -> None:
+def _load_hf_checkpoint(plan: ParallelPlan, checkpoint_dir: Path, model: nn.Module, prefix: str) -> None:
     checkpoint_path = _get_hf_checkpoint_path(checkpoint_dir, prefix)
     state_dict = load_file(str(checkpoint_path), device="cpu")
-    backend = _infer_checkpoint_backend(mesh)
+    backend = _checkpoint_backend(plan)
 
     if backend == "ddp":
         base_model = _get_base_model(model)
@@ -220,7 +213,7 @@ def _load_dcp_state_dict(checkpoint_path: Path, state_dict: dict[str, Any]) -> N
 
 
 def save_checkpoint(
-    mesh: DeviceMesh,
+    plan: ParallelPlan,
     cur_checkpoint_dir: Path,
     model: nn.Module,
     optimizer: torch.optim.Optimizer = None,
@@ -232,11 +225,11 @@ def save_checkpoint(
     data_state: dict[str, Any] | None = None,
     hook_state: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Save model, optimizer, and engine state for the current distributed mesh."""
+    """Save model, optimizer, and engine state for the bound parallel plan."""
     if prefix == "" and engine_state is None:
         raise ValueError("engine_state is required for a full checkpoint.")
 
-    backend = _infer_checkpoint_backend(mesh)
+    backend = _checkpoint_backend(plan)
 
     if prefix == "":
         accelerator_type, accelerator_rng_state = _get_accelerator_rng_state()
@@ -301,7 +294,7 @@ def save_checkpoint(
             gc.collect()
 
     if hf_enable:
-        _save_hf_checkpoint(mesh, cur_checkpoint_dir, model, prefix)
+        _save_hf_checkpoint(plan, cur_checkpoint_dir, model, prefix)
 
     if prefix != "":
         return
@@ -316,7 +309,7 @@ def save_checkpoint(
 
 
 def load_checkpoint(
-    mesh: DeviceMesh,
+    plan: ParallelPlan,
     ckpt_path: str,
     model: nn.Module,
     optimizer: torch.optim.Optimizer = None,
@@ -332,7 +325,7 @@ def load_checkpoint(
     """Load checkpoint from disk.
 
     Args:
-        mesh: Device mesh for distributed training.
+        plan: Complete bound plan paired with the checkpointed model.
         ckpt_path: Path to checkpoint directory.
         model: Model to load state into.
         optimizer: (Optional) Optimizer to load state into.
@@ -347,7 +340,7 @@ def load_checkpoint(
     Returns:
         The saved engine state.
     """
-    backend = _infer_checkpoint_backend(mesh)
+    backend = _checkpoint_backend(plan)
     checkpoint_dir = Path(ckpt_path)
     use_traditional_model_checkpoint = _has_traditional_model_checkpoint(backend, checkpoint_dir, prefix)
     hf_checkpoint_path = _get_hf_checkpoint_path(checkpoint_dir, prefix)
@@ -382,7 +375,7 @@ def load_checkpoint(
                     simple_info(f"Filled {missing_count} missing optimizer state entries before checkpoint load.")
                 set_optimizer_state_dict(model, optimizer, optimizer_state_dict["optimizer"])
     elif hf_enable and hf_checkpoint_path.exists():
-        _load_hf_checkpoint(mesh, checkpoint_dir, model, prefix)
+        _load_hf_checkpoint(plan, checkpoint_dir, model, prefix)
         loaded_from_hf = True
     elif backend == "ddp":
         raise FileNotFoundError(

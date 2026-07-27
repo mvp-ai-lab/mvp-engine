@@ -28,7 +28,24 @@ parallel:
     shard: 8
     context: 1
     tensor: 1
-  backend_kwargs: {}
+  data_parallel:
+    gradient_reduction: mean
+    reduce_dtype: float32
+    gradient_reduction_interval: auto
+    prefetch: false
+    ddp_backend_args: {}
+    fsdp_backend_args:
+      reshard_after_forward: true
+      mp_policy: null
+      offload_policy: false
+    additional_args: {}
+  tensor_parallel:
+    sequence_parallel: false
+    additional_args: {}
+  context_parallel:
+    implementation: ulysses
+    attn_implementation: flash_attention_2
+    additional_args: {}
 
 optim:
   lr: 0.001

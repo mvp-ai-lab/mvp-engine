@@ -54,8 +54,8 @@ Keep checkpoint keys, parameter names, forward outputs, and loss math unchanged.
 - compile goes through `MLLMModelKit` unless fallback is documented;
 - config defaults and enabled stages are intentional;
 - compile scope matches the real training hot path;
-- compile placement relative to patches, checkpointing, freeze, and distributed
-  wrapping is correct;
+- compile placement relative to patches, checkpointing, freeze, and
+  `parallelize_model` is correct;
 - CPU-only checks are not reported as runtime compile validation.
 
 ### Hard Validation

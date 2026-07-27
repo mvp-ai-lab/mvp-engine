@@ -6,9 +6,9 @@ model-family or mechanism-specific reference.
 This file owns:
 
 - mesh semantics;
-- runtime metadata consumed by `parallelize_model(...)`;
+- plan-provider intent consumed by `parallelize_model(..., provider)`;
 - generic `CPKit` batch and layout boundaries;
-- the required CP gradient-sync primitive.
+- plan-owned CP/TP parameter-gradient SUM via `grad_accumulation_scope`.
 
 This file does not own:
 
@@ -36,24 +36,38 @@ Those belong in the mechanism files.
   logical sample identities match inside every context group.
 - Keep mesh order as `replicate / shard / context / tensor`; PyTorch TP needs
   `tensor` to be innermost.
-- CP is not compatible with `tp.builtin_sequence_parallel=true`.
-- Use `parallel.backend_kwargs.cp.grad_reduce_dtype=float32` for BF16/FP16
-  training unless bandwidth forces `same`.
+- CP activation is decided solely by the resolved `ParallelMesh` (context
+  dimension size > 1). When the context mesh is active, `parallelize_model`
+  builds a `CPPlan` from the provider `CPPlanSpec` rules; mesh size alone drives
+  activation, so YAML `-1` resolving to 1 correctly stays inactive.
+- Sequence TP placements on BHSD CP modules are rejected by aggregate plan
+  validation; prefer BSHD when composing CP with sequence TP.
 
 ## Attention Runtime Contract
 
-The top-level model class instantiated by training exposes:
+Recipes supply CP attention intent through `ParallelPlanProvider`:
 
 ```python
-CP_MODULE_CONFIG = {
-    "<AttentionRuntimeClass>": {"qkv_layout": "BHSD"},
-}
+# provider.build_cp_plan_spec(model) -> CPPlanSpec
+CPPlanSpec(
+    rules=(
+        ModuleRuleSpec(
+            name="ulysses_attn",
+            selector=ModuleSelector(module_type="<AttentionRuntimeClass>"),
+            action=CPAction(qkv_layout="BHSD", implementation="ulysses"),
+            expect="one_or_more",
+        ),
+    ),
+    parameter_grad_sums=(...),
+)
 ```
 
-`parallelize_model(...)` reads this map when CP is active and routes matching
-attention modules through Ulysses.
+`parallelize_model(model, mesh, config, provider)` builds the plan, applies
+`apply_cp_plan`, and binds `(model, ParallelPlan)`. Matching modules are routed
+through Ulysses (`AttentionInterface` name `ulysses_sp`).
 
-Supported Q/K/V layouts are `BSHD` and `BHSD`.
+Supported Q/K/V layouts are `BSHD` and `BHSD`
+(`mvp_engine.distributed.cp.CPAction` / `UlyssesSPAttention`).
 
 `UlyssesSPAttention` consumes:
 
@@ -104,24 +118,32 @@ token and model-family tensors are expected to differ by context rank.
 - Build global position ids before extracting context-local positions.
 - Do not restart RoPE or absolute positions from zero on each context rank.
 
-## Gradient Sync Contract
+## Gradient SUM Contract
 
 Every context rank processes a different token slice for the same logical
 samples. Replicated parameters therefore need CP gradient contributions summed
 across the context group.
 
-Use:
+Declare those parameters on `CPPlanSpec.parameter_grad_sums` with
+`ParameterGradSumAction`. The base engine owns execution:
 
 ```python
-sync_cp_grads(model)
+with grad_accumulation_scope(model, plan, micro_step, window_size=window_size):
+    forward_step(...)
+    backward_step(...)
+# on window close, scope calls:
+reduce_cp_tp_parameter_grads(model=model, plan=plan)  # CP then TP
+# then optimizer_step: optional unscale/rescale, clip_grad_norm_, step
 ```
 
-after unscale and token/global gradient rescale, before clipping and
-`optimizer.step()`.
+Imports: `grad_accumulation_scope` and `reduce_cp_tp_parameter_grads` from
+`mvp_engine.distributed` (implementation under `distributed.accumulation` /
+`distributed.grad`).
 
-Runtime validation must observe the attached synchronizer's real `sync()` call
-on a completed optimizer step and require non-empty bucket/tensor/byte stats.
-Attachment alone is not execution proof.
+Runtime validation must observe a real `reduce_cp_tp_parameter_grads` call on a
+completed accumulation window with a non-empty CP parameter schedule when
+`plan.cp.parameter_grad_sums` is non-empty. Plan attachment alone is not
+execution proof.
 
-When tensor parallelism also syncs a parameter, coordinate ownership so the same
-parameter is not independently synchronized twice.
+When tensor parallelism also SUMs a parameter, coordinate ownership so the same
+parameter is not claimed by both CP and TP schedules inconsistently.

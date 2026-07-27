@@ -1,4 +1,4 @@
-"""Reusable token-normalized loss accounting."""
+"""Reusable token-normed loss accounting."""
 
 from __future__ import annotations
 
@@ -23,12 +23,10 @@ class TokenLossStats:
     global_total_tokens: int
     global_effective_tokens: int
     global_loss_sum: float
-    backward_divisor: int
-    gradient_scale: float
 
 
-class PerTokenLossGuard(LossGuard):
-    """Detect spikes from per-token loss sums and valid token counts."""
+class TokenNormedLossGuard(LossGuard):
+    """Detect spikes from token-normed loss sums and valid token counts."""
 
     def __init__(
         self,
@@ -37,16 +35,14 @@ class PerTokenLossGuard(LossGuard):
         window_size: int,
         min_history: int,
         group: dist.ProcessGroup | None = None,
-        group_world_size: int | None = None,
     ) -> None:
-        """Initialize the per-token loss spike detector."""
+        """Initialize the token-normed loss spike detector."""
         super().__init__(
             spike_multiplier=spike_multiplier,
             window_size=window_size,
             min_history=min_history,
         )
         self.group = group
-        self.group_world_size = group_world_size
 
     def check(
         self,
@@ -56,108 +52,75 @@ class PerTokenLossGuard(LossGuard):
         step: int,
         device: torch.device,
     ) -> bool:
-        """Return whether the current per-token micro-batch loss should be skipped."""
+        """Return whether the current token-normed micro-batch loss should be skipped."""
         if self.spike_multiplier is None:
             return False
 
-        loss_sum_t = self._as_tensor(loss_sum, device=device)  # float32
-        count_t = torch.tensor(int(token_count), device=device, dtype=torch.int64)  # int64
-        should_reduce = self.group_world_size is None or self.group_world_size > 1
-        if should_reduce and dist.is_available() and dist.is_initialized():
-            dist.all_reduce(loss_sum_t, op=dist.ReduceOp.SUM, group=self.group)
-            dist.all_reduce(count_t, op=dist.ReduceOp.SUM, group=self.group)
+        loss_sum = self._as_tensor(loss_sum, device=device)
+        token_count = torch.tensor(token_count, device=device, dtype=torch.int64)
+        if self.group is not None and dist.is_available() and dist.is_initialized():
+            dist.all_reduce(loss_sum, op=dist.ReduceOp.SUM, group=self.group)
+            dist.all_reduce(token_count, op=dist.ReduceOp.SUM, group=self.group)
 
-        global_token_count = int(count_t.item())
+        global_token_count = int(token_count.item())
         if global_token_count <= 0:
             return False
 
         return super().check(
-            loss_sum_t / count_t,
+            loss_sum / token_count,
             step=step,
             token_count=global_token_count,
         )
 
     @staticmethod
     def _as_tensor(value: torch.Tensor | float, *, device: torch.device) -> torch.Tensor:
-        """Convert a per-rank loss sum into a float32 scalar tensor."""
+        """Convert a rank-local token-normed loss sum into float32."""
         if isinstance(value, torch.Tensor):
             return value.detach().to(device=device, dtype=torch.float32)
         return torch.tensor(float(value), device=device, dtype=torch.float32)
 
 
+def _statistics_group(parallel_mesh: ParallelMesh) -> dist.ProcessGroup | None:
+    """Return the group that owns distinct token statistics."""
+    dim_names = tuple(name for name in parallel_mesh.dim_names if name != "tensor" and parallel_mesh.dim_size(name) > 1)
+    if not dim_names:
+        return None
+    mesh = parallel_mesh.device_mesh[dim_names[0]]
+    if len(dim_names) > 1:
+        mesh = parallel_mesh.device_mesh[dim_names]._flatten("_".join(dim_names))
+    return mesh.get_group()
+
+
 class TokenNormedLossKit:
-    """Track one token-normalized gradient-accumulation window."""
+    """Track one token-normed gradient-accumulation window."""
 
     def __init__(
         self,
         *,
         device: torch.device,
         parallel_mesh: ParallelMesh,
-        loss_guard: PerTokenLossGuard | None = None,
+        spike_multiplier: float | None = None,
+        spike_window_size: int = 8,
+        spike_min_history: int = 3,
     ) -> None:
-        """Create an empty token-loss window on the given reduction device."""
+        """Create an empty token-normed window for SUM-reduced DP gradients.
+
+        The loss spike guard is always constructed; it is a no-op when
+        ``spike_multiplier`` is ``None``.
+        """
         self.device = device
         self.parallel_mesh = parallel_mesh
-        self.grad_average_world_size = parallel_mesh.dp.world_size
-        self.grad_average_group = parallel_mesh.dp.group
-
-        stats_dim_names = tuple(
-            dim_name
-            for dim_name in parallel_mesh.dim_names
-            if dim_name != "tensor" and parallel_mesh.dim_size(dim_name) > 1
+        self.stats_group = _statistics_group(parallel_mesh)
+        self.loss_guard = TokenNormedLossGuard(
+            spike_multiplier=spike_multiplier,
+            window_size=spike_window_size,
+            min_history=spike_min_history,
+            group=self.stats_group,
         )
-        self.stats_world_size = 1
-        for dim_name in stats_dim_names:
-            self.stats_world_size *= parallel_mesh.dim_size(dim_name)
-        if not stats_dim_names:
-            self.stats_group = None
-        elif len(stats_dim_names) == 1:
-            self.stats_group = parallel_mesh.device_mesh[stats_dim_names[0]].get_group()
-        else:
-            self.stats_group = (
-                parallel_mesh.device_mesh[stats_dim_names]._flatten("_".join(stats_dim_names)).get_group()
-            )
-
-        self.loss_guard = loss_guard
         self.reset()
 
-    def apply_chunked_token_loss_patch(
-        self,
-        model: torch.nn.Module,
-        *,
-        chunk_size: int = 4096,
-        output_cls: type | None = None,
-    ) -> torch.nn.Module:
-        """Patch a causal LM to return unreduced per-token loss with chunked logits."""
-        return apply_chunked_token_loss_patch(
-            model,
-            chunk_size=chunk_size,
-            output_cls=output_cls,
-        )
-
-    def build_loss_guard(
-        self,
-        *,
-        spike_multiplier: float | None,
-        window_size: int,
-        min_history: int,
-        group: dist.ProcessGroup | None = None,
-        group_world_size: int | None = None,
-    ) -> PerTokenLossGuard:
-        """Build and store the per-token loss guard used by ``guard_loss``."""
-        self.loss_guard = PerTokenLossGuard(
-            spike_multiplier=spike_multiplier,
-            window_size=window_size,
-            min_history=min_history,
-            group=self.stats_group if group is None else group,
-            group_world_size=self.stats_world_size if group_world_size is None else group_world_size,
-        )
-        return self.loss_guard
-
     def guard_loss(self, loss_sum: torch.Tensor | float, token_count: int, *, step: int = 0) -> bool:
-        """Return whether the per-token loss sum should participate in backward."""
-        if self.loss_guard is None:
-            return True
+        """Return whether the token-normed loss sum should participate in backward."""
         return not self.loss_guard.check(
             loss_sum,
             int(token_count),
@@ -171,67 +134,58 @@ class TokenNormedLossKit:
         loss_sum: torch.Tensor,
         effective_tokens: int,
         total_tokens: int,
-        backward_divisor: int,
     ) -> torch.Tensor:
-        """Accumulate one micro-batch and return its provisional backward loss."""
-        if backward_divisor <= 0:
-            raise ValueError("backward_divisor must be positive.")
+        """Accumulate one micro-batch and return its unnormalized loss sum."""
         if effective_tokens < 0 or total_tokens < 0:
             raise ValueError("Token counts must be non-negative.")
-        if self._backward_divisor is None:
-            self._backward_divisor = int(backward_divisor)
-        elif self._backward_divisor != int(backward_divisor):
-            raise ValueError("backward_divisor must stay fixed within one accumulation window.")
+        if effective_tokens > total_tokens:
+            raise ValueError("effective_tokens must not exceed total_tokens.")
 
-        self._total_tokens += int(total_tokens)
-        self._effective_tokens += int(effective_tokens)
-        detached_loss = loss_sum.detach().to(device=self.device, dtype=torch.float32)
-        self._loss_sum = detached_loss if self._loss_sum is None else self._loss_sum + detached_loss
-        return loss_sum / float(backward_divisor)
+        self._total_tokens += total_tokens
+        self._effective_tokens += effective_tokens
+        self._loss_sum += loss_sum.detach().to(device=self.device, dtype=torch.float32)
+        return loss_sum
 
     def reduce_window(self) -> TokenLossStats:
         """Reduce local window stats across distributed ranks."""
-        if self._backward_divisor is None or self._loss_sum is None:
-            raise RuntimeError("No token loss has been accumulated.")
-
         token_values = torch.tensor(
             [self._total_tokens, self._effective_tokens],
             device=self.device,
             dtype=torch.int64,
         )
         loss_sum = self._loss_sum.clone()
-        if dist.is_available() and dist.is_initialized() and self.stats_world_size > 1:
+        if self.stats_group is not None and dist.is_available() and dist.is_initialized():
             dist.all_reduce(token_values, op=dist.ReduceOp.SUM, group=self.stats_group)
             dist.all_reduce(loss_sum, op=dist.ReduceOp.SUM, group=self.stats_group)
 
         global_effective_tokens = int(token_values[1].item())
         if global_effective_tokens <= 0:
             raise ValueError("Accumulation window must contain at least one supervised token.")
+        global_total_tokens = int(token_values[0].item())
+        if global_effective_tokens > global_total_tokens:
+            raise ValueError("Reduced effective token count must not exceed total token count.")
+        if not bool(torch.isfinite(loss_sum).item()):
+            raise ValueError("Reduced token loss sum must be finite.")
 
-        gradient_scale = (
-            float(self._backward_divisor) * float(self.grad_average_world_size) / float(global_effective_tokens)
-        )
         return TokenLossStats(
-            global_total_tokens=int(token_values[0].item()),
+            global_total_tokens=global_total_tokens,
             global_effective_tokens=global_effective_tokens,
             global_loss_sum=float(loss_sum.item()),
-            backward_divisor=int(self._backward_divisor),
-            gradient_scale=gradient_scale,
         )
 
     def rescale_grads(self, parameters: Iterable[torch.nn.Parameter], stats: TokenLossStats) -> None:
-        """Apply the final token-normalization factor to accumulated gradients."""
+        """Apply final token-normed scaling to accumulated gradients."""
+        gradient_scale = 1 / stats.global_effective_tokens
         with torch.no_grad():
             for parameter in parameters:
                 if parameter.grad is not None:
-                    parameter.grad.mul_(stats.gradient_scale)
+                    parameter.grad.mul_(gradient_scale)
 
     def reset(self) -> None:
         """Clear all state for a new accumulation window."""
         self._total_tokens = 0
         self._effective_tokens = 0
-        self._loss_sum: torch.Tensor | None = None
-        self._backward_divisor: int | None = None
+        self._loss_sum = torch.zeros((), device=self.device, dtype=torch.float32)
 
 
 def apply_chunked_token_loss_patch(

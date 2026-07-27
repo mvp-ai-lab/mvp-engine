@@ -21,8 +21,8 @@ from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
 
 from mvp_engine.config.schema import BaseEngineConfig
+from mvp_engine.distributed import ParallelMesh, ParallelPlan, grad_accumulation_scope
 from mvp_engine.distributed.init import initialize_process_group
-from mvp_engine.distributed.parallel_mesh import ParallelMesh
 from mvp_engine.distributed.utils import (
     broadcast_from_main,
     get_local_rank,
@@ -34,6 +34,7 @@ from mvp_engine.engine.hooks import (
     hook,
     wrap_engine_hook_stages,
 )
+from mvp_engine.optim import clip_grad_norm_
 from mvp_engine.utils.checkpointing.parallel_sl_util import (
     load_checkpoint,
     save_checkpoint,
@@ -42,11 +43,6 @@ from mvp_engine.utils.log import init_logger, logger
 from mvp_engine.utils.log.backend import FileBackend, TerminalBackend, WandbBackend
 from mvp_engine.utils.log.timer import Timer
 from mvp_engine.utils.misc import calculate_model_size, get_device, get_git_info
-from mvp_engine.utils.training import (
-    GradientScaler,
-    accumulate_gradients,
-    clip_grad_norm_,
-)
 
 from .loop import EngineLoop, MicrobatchContext
 
@@ -59,7 +55,7 @@ class Engine(ABC):
 
     Provides a structured pipeline for deep learning experiments with support for:
     - Distributed training (DDP)
-    - Mixed precision (fp16, bf16, fp32)
+    - Mixed precision (bf16, fp32)
     - Gradient accumulation
     - Gradient clipping
     - Checkpointing
@@ -76,10 +72,10 @@ class Engine(ABC):
         config: Validated Pydantic configuration for the experiment.
         train_loader: DataLoader for training data.
         evaluate_loader: DataLoader for evaluation data.
-        model: Neural network model (possibly wrapped in DDP).
+        model: Bound parallelized model.
+        parallel_plan: Immutable plan paired with ``model`` by ``parallelize_model``.
         optimizer: Optimizer instance.
         scheduler: Learning rate scheduler.
-        scaler: Gradient scaler for mixed precision.
         train_loop: Training progress and boundary state.
     """
 
@@ -87,6 +83,7 @@ class Engine(ABC):
     config: BaseEngineConfig
 
     parallel_mesh: ParallelMesh
+    parallel_plan: ParallelPlan
 
     train_loader: DataLoader
     evaluate_loader: DataLoader
@@ -95,7 +92,6 @@ class Engine(ABC):
 
     optimizer: torch.optim.Optimizer
     scheduler: torch.optim.lr_scheduler.LRScheduler
-    scaler: GradientScaler
 
     train_loop: EngineLoop
 
@@ -147,16 +143,13 @@ class Engine(ABC):
 
     @property
     def dtype(self) -> torch.dtype:
-        """Compute dtype for mixed precision training."""
+        """Return the forward/autocast dtype (BF16 or FP32 only)."""
         dtype_str = self.config.optim.mixed_precision
         if dtype_str == "fp32":
             return torch.float32
-        elif dtype_str == "fp16":
-            return torch.float16
-        elif dtype_str == "bf16":
+        if dtype_str == "bf16":
             return torch.bfloat16
-        else:
-            return torch.float32
+        raise ValueError("Engine supports only optim.mixed_precision='bf16' or 'fp32'; FP16 is unsupported.")
 
     @property
     def total_steps(self) -> int:
@@ -295,8 +288,8 @@ class Engine(ABC):
 
     @hook(EngineStage.PREPARE_MODEL)
     @abstractmethod
-    def prepare_model(self) -> torch.nn.Module:
-        """Build and return the model instance."""
+    def prepare_model(self) -> tuple[torch.nn.Module, ParallelPlan]:
+        """Build and return the bound ``parallelize_model`` pair ``(model, plan)``."""
 
     @hook(EngineStage.PREPARE_OPTIMIZER)
     @abstractmethod
@@ -357,12 +350,11 @@ class Engine(ABC):
 
         hook_state = self.hooks.state_dict()
         save_checkpoint(
-            self.parallel_mesh.device_mesh,
+            self.parallel_plan,
             cur_checkpoint_dir,
             self.model,
             self.optimizer,
             scheduler=self.scheduler,
-            scaler=self.scaler,
             engine_state={
                 "loops": {"train": self.train_loop.state_dict()},
             },
@@ -385,7 +377,7 @@ class Engine(ABC):
         Args:
             ckpt_path: Path to checkpoint directory.
             restore_training_state: Whether to restore optimizer, scheduler,
-                scaler, and engine state in addition to model weights.
+                and engine state in addition to model weights.
             restore_rng_state: Whether to restore RNG state when loading a
                 training checkpoint.
         """
@@ -393,12 +385,11 @@ class Engine(ABC):
         logger.info(f"{action} {ckpt_path}...")
 
         engine_state = load_checkpoint(
-            self.parallel_mesh.device_mesh,
+            self.parallel_plan,
             ckpt_path,
             self.model,
             self.optimizer if restore_training_state else None,
             self.scheduler if restore_training_state else None,
-            self.scaler if restore_training_state else None,
             restore_engine_state=restore_training_state,
             restore_rng_state=restore_rng_state,
             restore_data_state=restore_training_state,
@@ -460,7 +451,7 @@ class Engine(ABC):
         self.train_loop = self.prepare_loop("train")
 
         logger.info("Building Model...")
-        self.model = self.prepare_model()
+        self.model, self.parallel_plan = self.prepare_model()
         model_size, trainable_size = calculate_model_size(self.model)
         logger.info(f" - Model size: {model_size / 1e9:.4f} B")
         logger.info(f" - Trainable model size: {trainable_size / 1e9:.4f} B")
@@ -470,14 +461,6 @@ class Engine(ABC):
 
         logger.info("Building Scheduler...")
         self.scheduler = self.prepare_scheduler()
-
-        logger.info("Building GradientScaler...")
-        mixed_precision_enabled = self.dtype != torch.float32
-        self.scaler = GradientScaler(
-            enabled=mixed_precision_enabled,
-            dtype=self.dtype,
-            device=self.device_type,
-        )
 
         resume_path = getattr(self.config, "resume", None)
         if resume_path is not None:
@@ -557,16 +540,22 @@ class Engine(ABC):
 
     @hook(EngineStage.TRAIN_EXEC_STEP)
     def train_exec_step(self, ctx: MicrobatchContext) -> None:
-        """Execute forward, backward, and optimizer phases for one micro-batch."""
-        self.forward_step(ctx)
-        self.backward_step(ctx)
+        """Run one micro-batch under plan-owned gradient communication, then maybe update."""
+        with grad_accumulation_scope(
+            self.model,
+            self.parallel_plan,
+            ctx.micro_step,
+            window_size=ctx.window_size,
+        ):
+            self.forward_step(ctx)
+            self.loss_step(ctx)
+            self.backward_step(ctx)
         if ctx.is_step_end:
             self.optimizer_step(ctx)
 
     @hook(EngineStage.FORWARD_STEP)
     def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run the model forward pass and store outputs in the step context."""
-        # Forward pass with mixed precision autocast
         with torch.autocast(
             device_type=self.device_type,
             dtype=self.dtype,
@@ -575,28 +564,62 @@ class Engine(ABC):
             outputs = self.model(ctx.data)
         ctx.outputs = outputs
 
-    @hook(EngineStage.BACKWARD_STEP)
-    def backward_step(self, ctx: MicrobatchContext) -> None:
-        """Scale loss and run backward using the loop-owned boundary."""
+    @hook(EngineStage.LOSS_STEP)
+    def loss_step(self, ctx: MicrobatchContext) -> None:
+        """Compute the micro-batch training objective and store it in ``ctx.loss``.
+
+        The base path is the equal-weight mean over the accumulation window:
+        ``ctx.loss = outputs["loss"] / window_size``. Subclasses with other
+        objectives (e.g. token-normalized SUM loss) override this method and
+        own any matching optimizer-step rescale.
+
+        Args:
+            ctx: Micro-batch context populated by ``forward_step``.
+
+        Raises:
+            AssertionError: If ``ctx.outputs`` is missing or has no ``"loss"``
+                or ``"logs"`` key.
+            ValueError: If the model loss is not a scalar tensor.
+        """
         assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
         assert "loss" in ctx.outputs, "The model output must contain 'loss' key."
         assert "logs" in ctx.outputs, "The model output must contain 'logs' key."
 
-        ctx.loss = ctx.outputs["loss"] / ctx.window_size
+        loss = ctx.outputs["loss"]
+        if not isinstance(loss, torch.Tensor) or loss.ndim != 0:
+            raise ValueError("The mean loss path requires a scalar loss tensor.")
 
-        with accumulate_gradients(self.model, sync=ctx.is_step_end):
-            self.scaler.scale(ctx.loss).backward()
+        ctx.loss = loss / ctx.window_size
+
+    @hook(EngineStage.BACKWARD_STEP)
+    def backward_step(self, ctx: MicrobatchContext) -> None:
+        """Backpropagate the loss stored by ``loss_step``.
+
+        DP, CP, and TP gradient communication are owned by
+        ``grad_accumulation_scope``.
+
+        Args:
+            ctx: Micro-batch context whose ``loss`` was set by ``loss_step``.
+        """
+        assert ctx.loss is not None, "loss_step must set ctx.loss before backward."
+        ctx.loss.backward()
 
     @hook(EngineStage.OPTIMIZER_STEP)
     def optimizer_step(self, ctx: MicrobatchContext) -> None:
-        """Apply optimizer, scaler, scheduler, and timer updates at sync steps."""
-        self.scaler.unscale_(self.optimizer)
+        """Apply optimizer, scheduler, and zero-grad updates at window end.
+
+        Runs optional gradient clipping, then ``optimizer.step``,
+        ``scheduler.step``, and ``optimizer.zero_grad``. The mean loss path
+        applies no deferred gradient scale.
+
+        Args:
+            ctx: Micro-batch context whose window just completed.
+        """
         max_grad_norm = self.config.optim.clip_grad_norm
         if max_grad_norm is not None:
             clip_grad_norm_(self.model, max_grad_norm)
 
-        self.scaler.step(self.optimizer)
-        self.scaler.update()
+        self.optimizer.step()
         self.scheduler.step()
         self.optimizer.zero_grad(set_to_none=True)
 
