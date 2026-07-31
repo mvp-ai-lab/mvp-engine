@@ -22,6 +22,21 @@ log:
   accumulation_size: null
   timer_window_size: 100
 
+observability:
+  trace:
+    enabled: false
+    backend: nsys  # nsys | torch_gpu | msprof | torch_npu
+    ranks: null
+    capture_id: null
+    start_step: 0
+    capture_steps: 0
+    discard_initial_capture_steps: 0
+    torch_profiler_args:
+      record_shapes: false
+      profile_memory: false
+      with_stack: false
+      with_flops: false
+
 parallel:
   mesh:
     replicate: 1

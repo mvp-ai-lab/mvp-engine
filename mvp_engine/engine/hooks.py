@@ -30,6 +30,7 @@ class EngineStage(StrEnum):
     TRAIN = "train"
     BEFORE_TRAIN = "before_train"
     DO_TRAIN = "do_train"
+    DATA_STEP = "data_step"
     TRAIN_PRE_STEP = "train_pre_step"
     TRAIN_EXEC_STEP = "train_exec_step"
     FORWARD_STEP = "forward_step"
@@ -72,6 +73,9 @@ def on(event_name: str) -> Callable[[_Function], _Function]:
 class Hook:
     """Base class for Engine Hooks."""
 
+    checkpointable = True
+    requires_exit_on_enter_error = False
+
     def state_dict(self) -> dict[str, Any]:
         """Return rank-local persistent state."""
         return {}
@@ -90,6 +94,7 @@ class HookManager:
         self.engine = engine
         self._handlers: dict[str, list[tuple[int, int, Callable[[HookContext], None]]]] = {}
         self._hooks: list[Hook] = []
+        self._exit_on_enter_error_events: set[str] = set()
         self._disposed = False
 
     def register(self, hook: Hook, *, priority: int = 0) -> None:
@@ -112,6 +117,8 @@ class HookManager:
             registered_handlers = self._handlers.setdefault(event_name, [])
             registered_handlers.append((priority, registration_order, handler))
             registered_handlers.sort(key=lambda item: (item[0], item[1]))
+            if hook.requires_exit_on_enter_error and event_name.endswith(".exit"):
+                self._exit_on_enter_error_events.add(event_name)
 
     def run(self, event_name: str, *args: Any, **kwargs: Any) -> HookContext:
         """Run Hooks by ascending priority, preserving registration order for ties."""
@@ -133,16 +140,17 @@ class HookManager:
     def state_dict(self) -> list[dict[str, Any]]:
         """Return Hook state in registration order."""
         self._ensure_active()
-        return [hook.state_dict() for hook in self._hooks]
+        return [hook.state_dict() for hook in self._hooks if hook.checkpointable]
 
     def load_state_dict(self, state: list[dict[str, Any]]) -> None:
         """Restore Hook state using registration order."""
         self._ensure_active()
         if not isinstance(state, list):
             raise TypeError("Hook state must be a list.")
-        if len(state) != len(self._hooks):
+        checkpointable_hooks = [hook for hook in self._hooks if hook.checkpointable]
+        if len(state) != len(checkpointable_hooks):
             raise ValueError("Hook count does not match the checkpoint.")
-        for hook, hook_state in zip(self._hooks, state, strict=True):
+        for hook, hook_state in zip(checkpointable_hooks, state, strict=True):
             hook.load_state_dict(hook_state)
 
     def dispose(self) -> None:
@@ -225,7 +233,12 @@ def hook(name: str | EngineStage) -> Callable[[_Function], _Function]:
             manager = engine.__dict__.get("hooks")
             enter_name = f"{stage_name}.enter"
             exit_name = f"{stage_name}.exit"
-            if manager is None or (enter_name not in manager._handlers and exit_name not in manager._handlers):
+            complete_name = f"{stage_name}.complete"
+            if manager is None or (
+                enter_name not in manager._handlers
+                and exit_name not in manager._handlers
+                and complete_name not in manager._handlers
+            ):
                 return function(engine, *args, **kwargs)
 
             active_stages = engine.__dict__.setdefault("_active_engine_stages", set())
@@ -240,17 +253,51 @@ def hook(name: str | EngineStage) -> Callable[[_Function], _Function]:
                     args=list(args),
                     kwargs=dict(kwargs),
                 )
-                manager._run_context(context)
+
+                def notify_stage_error(exc: BaseException) -> None:
+                    context.exception = exc
+                    error_name = f"{stage_name}.error"
+                    if error_name in manager._handlers:
+                        context.name = error_name
+                        manager._run_context(context)
+
+                try:
+                    manager._run_context(context)
+                except BaseException as exc:
+                    context.exception = exc
+                    if exit_name in manager._exit_on_enter_error_events:
+                        context.name = exit_name
+                        try:
+                            manager._run_context(context)
+                        except BaseException as exit_exc:
+                            notify_stage_error(exit_exc)
+                            raise
+                    raise
                 try:
                     context.result = function(engine, *context.args, **context.kwargs)
                 except BaseException as exc:
                     context.exception = exc
                     context.name = exit_name
-                    manager._run_context(context)
+                    try:
+                        manager._run_context(context)
+                    except BaseException as exit_exc:
+                        notify_stage_error(exit_exc)
+                        raise
                     raise
 
                 context.name = exit_name
-                manager._run_context(context)
+                try:
+                    manager._run_context(context)
+                except BaseException as exc:
+                    notify_stage_error(exc)
+                    raise
+                if complete_name in manager._handlers:
+                    context.name = complete_name
+                    try:
+                        manager._run_context(context)
+                    except BaseException as exc:
+                        notify_stage_error(exc)
+                        raise
                 return context.result
             finally:
                 active_stages.remove(stage_name)

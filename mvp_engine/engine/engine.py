@@ -9,6 +9,7 @@ import shutil
 import socket
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from os import PathLike
 from pathlib import Path
 from typing import Any, ClassVar, Type, Union
@@ -34,6 +35,7 @@ from mvp_engine.engine.hooks import (
     hook,
     wrap_engine_hook_stages,
 )
+from mvp_engine.observability import TraceSetupHook
 from mvp_engine.optim import clip_grad_norm_
 from mvp_engine.utils.checkpointing.parallel_sl_util import (
     load_checkpoint,
@@ -113,7 +115,8 @@ class Engine(ABC):
         self.prepare_logger()
 
     def prepare_hooks(self) -> None:
-        """Register Hooks after configuration validation."""
+        """Register Hooks that do not require initialized runtime state."""
+        self.hooks.register(TraceSetupHook(), priority=-(2**31))
 
     def dispose(self) -> None:
         """Release resources owned by registered Hooks."""
@@ -509,7 +512,7 @@ class Engine(ABC):
             while not self.train_loop.should_stop:
                 with self.timer.scope("data_time"):
                     try:
-                        data = next(train_loader_iter)
+                        data = self.data_step(train_loader_iter)
                     except StopIteration:
                         if self.train_loop.state.microbatches_completed == microbatches_before:
                             raise ValueError("The training dataloader must yield at least one micro-batch.") from None
@@ -532,6 +535,11 @@ class Engine(ABC):
                     self.timer.tick()
                     self.train_post_step(ctx)
                     self.save()
+
+    @hook(EngineStage.DATA_STEP)
+    def data_step(self, loader_iter: Iterator[Any]) -> Any:
+        """Fetch one batch from the active dataloader iterator."""
+        return next(loader_iter)
 
     @hook(EngineStage.TRAIN_PRE_STEP)
     def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
