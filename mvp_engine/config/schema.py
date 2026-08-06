@@ -1,85 +1,83 @@
 """Pydantic v2 schemas for the mvp-engine configuration."""
 
+import math
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from mvp_engine.kit.runtime.trace import TraceHookConfig
+from mvp_engine.utils.storage import BindPath, PathConfig
+from mvp_engine.utils.storage.urls import is_remote
 
 
 class BaseLogConfig(BaseModel):
-    model_config = ConfigDict(frozen=False)
+    model_config = ConfigDict(frozen=False, extra="forbid")
 
     interval: int = Field(20, ge=1)
     backends: list[Literal["terminal", "file", "wandb"]] = ["terminal", "file"]
-    accumulation_size: int | None = Field(None, ge=1)
     timer_window_size: int = Field(100, ge=1)
 
 
-class BaseProfilerConfig(BaseModel):
-    """Optional collection features for a PyTorch-compatible profiler backend."""
+class BaseHooksConfig(BaseModel):
+    """Runtime Hook options shared by every Engine."""
 
     model_config = ConfigDict(frozen=False)
 
-    record_shapes: bool = False
-    profile_memory: bool = False
-    with_stack: bool = False
-    with_flops: bool = False
-
-
-class BaseTraceConfig(BaseModel):
-    """Configuration for finite rank-local profiler capture windows."""
-
-    model_config = ConfigDict(frozen=False)
-
-    enabled: bool = False
-    backend: Literal["nsys", "torch_gpu", "msprof", "torch_npu"] = "nsys"
-    ranks: list[int] | None = None
-    capture_id: str | None = None
-    start_step: int = Field(0, ge=0)
-    capture_steps: int = Field(0, ge=0)
-    discard_initial_capture_steps: int = Field(0, ge=0)
-    torch_profiler_args: BaseProfilerConfig = Field(default_factory=BaseProfilerConfig)
-
-    @field_validator("ranks")
-    @classmethod
-    def validate_ranks(cls, ranks: list[int] | None) -> list[int] | None:
-        """Require unique non-negative ranks when capture is not run on every rank."""
-        if ranks is None:
-            return None
-        if not ranks:
-            raise ValueError("observability.trace.ranks must be null or contain at least one rank.")
-        if any(rank < 0 for rank in ranks):
-            raise ValueError("observability.trace.ranks must contain non-negative ranks.")
-        if len(set(ranks)) != len(ranks):
-            raise ValueError("observability.trace.ranks must not contain duplicates.")
-        return ranks
-
-    @model_validator(mode="after")
-    def validate_capture_window(self) -> "BaseTraceConfig":
-        """Validate the selected finite capture window when trace is enabled."""
-        if self.capture_id is not None and not self.capture_id.strip():
-            raise ValueError("observability.trace.capture_id must be a non-empty string or null.")
-        if not self.enabled:
-            return self
-        if self.capture_steps <= 0:
-            raise ValueError("observability.trace.capture_steps must be positive when trace is enabled.")
-        if self.discard_initial_capture_steps >= self.capture_steps:
-            raise ValueError("discard_initial_capture_steps must be smaller than capture_steps.")
-        return self
-
-
-class BaseObservabilityConfig(BaseModel):
-    """Configuration namespace for optional runtime observation tools."""
-
-    model_config = ConfigDict(frozen=False)
-
-    trace: BaseTraceConfig = Field(default_factory=BaseTraceConfig)
+    trace: TraceHookConfig = Field(default_factory=TraceHookConfig)
 
 
 class BaseProjectConfig(BaseModel):
-    model_config = ConfigDict(frozen=False)
+    """Project output settings.
+
+    ``name`` is the experiment id used as a single path segment under the local root::
+
+        {local_root}/{name}/{run_id}/...
+    """
+
+    model_config = ConfigDict(frozen=False, extra="forbid")
 
     name: str = "mvp-engine"
-    dir: str = "./outputs"
+    root: PathConfig = "./outputs"
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        """Require a non-empty single path segment for experiment layout."""
+        name = value.strip().strip("/")
+        if not name:
+            raise ValueError("`project.name` must be a non-empty experiment id.")
+        if name in {".", ".."}:
+            raise ValueError("`project.name` must not be '.' or '..'.")
+        if "/" in name or "\\" in name:
+            raise ValueError("`project.name` must be a single path segment (no '/' or '\\\\').")
+        return name
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def validate_root(cls, value: object) -> str | BindPath:
+        """Accept a plain path string or a BindPath mapping."""
+        parsed = BindPath.parse(value)
+        if isinstance(parsed, str) and is_remote(parsed):
+            raise ValueError("`project.root` remote URLs require a BindPath with an explicit local path.")
+        if isinstance(parsed, BindPath) and parsed.sync_direction == "pull":
+            raise ValueError("`project.root` BindPath should use sync_direction 'push' or 'both'.")
+        return parsed
+
+    @property
+    def local_root(self) -> str:
+        """Local filesystem root for experiment outputs."""
+        if isinstance(self.root, BindPath):
+            if not self.root.local:
+                raise ValueError("`project.root` BindPath requires `local` for output root.")
+            return self.root.local
+        return self.root
+
+    @property
+    def remote_root(self) -> str | None:
+        """Optional remote mirror root when ``root`` is a BindPath."""
+        if isinstance(self.root, BindPath):
+            return self.root.remote
+        return None
 
 
 class BaseRuntimeInfo(BaseModel):
@@ -172,10 +170,38 @@ class BaseOptimConfig(BaseModel):
 
     lr: float = 1e-3
     weight_decay: float = 0.05
-    gradient_accumulation_steps: int = Field(1, ge=1)
+    gradient_accumulation_steps: int = 1
+    global_batch_size: int | None = Field(None, ge=1)
     mixed_precision: Literal["fp32", "bf16"] = "bf16"
     warmup_ratio: float = Field(0.1, ge=0.0, le=1.0)
     clip_grad_norm: Optional[float] = 5.0
+
+    @field_validator("gradient_accumulation_steps")
+    @classmethod
+    def validate_gradient_accumulation_steps(cls, value: int) -> int:
+        """Allow a positive accumulation count or ``-1`` for later resolution."""
+        if value == 0 or value < -1:
+            raise ValueError("`optim.gradient_accumulation_steps` must be positive or exactly -1.")
+        return value
+
+
+class LLMOptimConfig(BaseOptimConfig):
+    """Default optimizer and scheduler contract for causal-LM engines."""
+
+    optimizer: str = "AdamW"
+    parameter_group_policy: Literal["all", "weight_decay_except_bias_norm"] = "all"
+    adam_beta1: float = Field(0.9, ge=0.0, lt=1.0)
+    adam_beta2: float = Field(0.999, ge=0.0, lt=1.0)
+    adam_epsilon: float = Field(1.0e-8, gt=0.0)
+    lr_scheduler: str = "cosine"
+    warmup_steps: int | None = Field(None, ge=0)
+    min_lr_rate: float | None = Field(None, ge=0.0, le=1.0)
+
+    def resolve_warmup_steps(self, total_steps: int) -> int:
+        """Return explicit warmup steps or derive them from the configured ratio."""
+        if self.warmup_steps is not None:
+            return self.warmup_steps
+        return math.ceil(total_steps * self.warmup_ratio)
 
 
 class BaseCheckpointConfig(BaseModel):
@@ -209,10 +235,11 @@ class BaseEngineConfig(BaseModel):
     engine: str = "Engine"
     seed: int = 42
     deterministic: bool = False
+    resume: str | None = None
     project: BaseProjectConfig = Field(default_factory=BaseProjectConfig)
     runtime: BaseRuntimeInfo = Field(default_factory=BaseRuntimeInfo)
     log: BaseLogConfig = Field(default_factory=BaseLogConfig)
-    observability: BaseObservabilityConfig = Field(default_factory=BaseObservabilityConfig)
+    hooks: BaseHooksConfig = Field(default_factory=BaseHooksConfig)
     parallel: BaseParallelConfig = Field(default_factory=BaseParallelConfig)
     optim: BaseOptimConfig = Field(default_factory=BaseOptimConfig)
     loop: BaseLoopConfig = Field(default_factory=BaseLoopConfig)

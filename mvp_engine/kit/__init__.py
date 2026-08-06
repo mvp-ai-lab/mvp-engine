@@ -27,13 +27,17 @@ if TYPE_CHECKING:
         LLMTokenizationHandler,
         QwenChatSchemaHandler,
         QwenChatTokenizationHandler,
+        build_packed_block_causal_mask,
+        build_packed_fa2_varlen_kwargs,
+        prepare_packed_attention_inputs,
+        validate_packed_attention_segment_ids,
     )
     from .loss.loss import LossGuard, LossKit
     from .loss.token_loss import (
         TokenLossStats,
         TokenNormedLossGuard,
         TokenNormedLossKit,
-        apply_chunked_token_loss_patch,
+        patch_chunked_token_loss,
     )
     from .mllm import (
         Confidence,
@@ -67,7 +71,7 @@ if TYPE_CHECKING:
     from .model import LigerKernelKit, LigerKernelReport, LigerPatch
     from .optim import OptimKit
     from .parallel import CPKit, CPSequenceSpec, QwenVLCPKit
-    from .perf.mfu import MFUKit
+    from .runtime import MODEL_FLOPS_KEY, MFUHook, MFUKit
     from .util import StepCountingKit, StepCountResult
 
 _EXPORT_MODULES = {
@@ -95,7 +99,9 @@ _EXPORT_MODULES = {
     "LLMTokenizationHandler": ".llm",
     "LossGuard": ".loss.loss",
     "LossKit": ".loss.loss",
-    "MFUKit": ".perf.mfu",
+    "MFUHook": ".runtime",
+    "MFUKit": ".runtime",
+    "MODEL_FLOPS_KEY": ".runtime",
     "LigerKernelKit": ".model",
     "LigerKernelReport": ".model",
     "LigerPatch": ".model",
@@ -121,6 +127,10 @@ _EXPORT_MODULES = {
     "MLLMTokenizationHandler": ".mllm",
     "ModelInputs": ".mllm",
     "OptimKit": ".optim",
+    "build_packed_block_causal_mask": ".llm",
+    "build_packed_fa2_varlen_kwargs": ".llm",
+    "prepare_packed_attention_inputs": ".llm",
+    "validate_packed_attention_segment_ids": ".llm",
     "QwenChatSchemaHandler": ".llm",
     "QwenChatTokenizationHandler": ".llm",
     "QwenImageHandler": ".mllm",
@@ -134,7 +144,7 @@ _EXPORT_MODULES = {
     "TokenLossStats": ".loss.token_loss",
     "TokenNormedLossGuard": ".loss.token_loss",
     "TokenNormedLossKit": ".loss.token_loss",
-    "apply_chunked_token_loss_patch": ".loss.token_loss",
+    "patch_chunked_token_loss": ".loss.token_loss",
 }
 
 __all__ = list(_EXPORT_MODULES)

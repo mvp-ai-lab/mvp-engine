@@ -1,0 +1,17 @@
+# DCLM-Baseline single-source train data (Hydra config group: data).
+text_field: "data"
+sources:
+  - name: "dclm"
+    path: "/mnt-c526/lancedb/hf_dataset/dclm-baseline/text.lance"
+    shuffle_mode: "chunk"
+    resample: true
+    weight: 1
+    id_field: "id"
+    include_ids_file: null
+    exclude_ids_file: null
+mix_strategy: "weighted_random"
+packing_tail_policy: "drop"
+packing_isolate_samples: false
+max_seq_len: 4096
+batch_size: 1
+num_workers: 8

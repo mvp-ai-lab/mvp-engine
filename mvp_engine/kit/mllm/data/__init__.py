@@ -5,11 +5,12 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from ...llm.packed_attention import build_packed_block_causal_mask
     from .collator import MLLMBatchCollator
     from .data import MLLMDataKit
     from .guard import MLLMTextOnlyBatchGuard
     from .media import MLLMMediaHandler, MLLMMediaTypeHandler
-    from .packing import MLLMPackingAssembler, build_packed_block_causal_mask
+    from .packing import MLLMPackingAssembler
     from .qwen import (
         QwenImageHandler,
         QwenVLChatSchemaHandler,
@@ -27,11 +28,17 @@ if TYPE_CHECKING:
         MLLMSourceSpec,
     )
     from .tokenization import MLLMTokenizationHandler
-    from .types import MLLMMediaSlot, MLLMSegment, ModelInputs
+    from .types import (
+        MLLM_METADATA_SCHEMA_VERSION,
+        MLLMMediaSlot,
+        MLLMSegment,
+        ModelInputs,
+    )
 
 
 _EXPORT_MODULES = {
     "MLLMBatchCollator": ".collator",
+    "MLLM_METADATA_SCHEMA_VERSION": ".types",
     "MLLMDataKit": ".data",
     "MLLMDataSpec": ".spec",
     "MLLMDistributionSpec": ".spec",
@@ -54,7 +61,7 @@ _EXPORT_MODULES = {
     "QwenVLChatSchemaHandler": ".qwen",
     "QwenVLMediaHandler": ".qwen",
     "QwenVLTokenizationHandler": ".qwen",
-    "build_packed_block_causal_mask": ".packing",
+    "build_packed_block_causal_mask": "...llm.packed_attention",
 }
 
 __all__ = list(_EXPORT_MODULES)

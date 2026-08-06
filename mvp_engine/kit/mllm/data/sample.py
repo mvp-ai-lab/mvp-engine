@@ -8,13 +8,13 @@ from typing import Any
 
 import torch
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 from .media import MLLMMediaHandler, empty_model_sample
 from .schema import MLLMSchemaHandler
 from .spec import MLLMSampleSpec
 from .tokenization import MLLMTokenizationHandler
-from .types import MLLMMediaSlot, MLLMSegment
+from .types import MLLM_METADATA_SCHEMA_VERSION, MLLMMediaSlot, MLLMSegment
 
 
 @dataclass(slots=True, init=False)
@@ -94,7 +94,11 @@ class MLLMSample:
             name: Attribute or source-row field name.
             value: Value to store.
         """
-        if name.startswith("_") or name in {"schema_handler", "media_handler", "tokenization_handler"}:
+        if name.startswith("_") or name in {
+            "schema_handler",
+            "media_handler",
+            "tokenization_handler",
+        }:
             object.__setattr__(self, name, value)
             return
 
@@ -186,7 +190,7 @@ class MLLMSample:
             if not any(label != self.tokenization_handler.ignore_index for label in self.labels):
                 raise ValueError("sample has no supervised tokens after tokenization/truncation.")
             self._model_media = {}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - malformed source rows are intentionally dropped
             simple_info(exc, level="debug")
             self.set_empty()
         return self
@@ -257,7 +261,7 @@ class MLLMPack(list):
         super().__init__(self.samples)
 
     @property
-    def source_sample_num(self) -> int:
+    def sample_count(self) -> int:
         """Return how many source samples this pack represents.
 
         Returns:
@@ -273,7 +277,7 @@ class MLLMPack(list):
 
         Returns:
             A packed model-input dictionary with concatenated token fields,
-            ``pack_segment_ids``, ``source_sample_num``, and merged media fields.
+            nested packing metadata and merged media fields.
         """
         samples = [sample for sample in self.samples if sample.token_length > 0]
         if load_media:
@@ -281,25 +285,55 @@ class MLLMPack(list):
         samples = [sample for sample in samples if sample.token_length > 0]
         if not samples:
             empty = empty_model_sample()
-            empty["pack_segment_ids"] = torch.empty(0, dtype=torch.long)
-            empty["source_sample_num"] = 0
+            empty["metadata"] = {
+                "schema_version": MLLM_METADATA_SCHEMA_VERSION,
+                "attention_segment_ids": torch.empty(0, dtype=torch.long),
+                "sample_count": 0,
+                "sample_records": [],
+                "sample_spans": [],
+            }
             return empty
 
         input_tensors = [torch.tensor(sample.input_ids, dtype=torch.long) for sample in samples]
         label_tensors = [torch.tensor(sample.labels, dtype=torch.long) for sample in samples]
         mask_tensors = [torch.tensor(sample.attention_mask, dtype=torch.long) for sample in samples]
+        sample_records = []
+        sample_spans = []
+        token_offset = 0
+        for sample_index, sample in enumerate(samples):
+            record = dict(sample._metadata)
+            record["packed_token_count"] = sample.token_length
+            sample_records.append(record)
+            sample_spans.append(
+                {
+                    "token_start": token_offset,
+                    "token_end": token_offset + sample.token_length,
+                    "sample_record_index": sample_index,
+                }
+            )
+            token_offset += sample.token_length
+
         packed_sample = {
             "input_ids": torch.cat(input_tensors, dim=0),
             "attention_mask": torch.cat(mask_tensors, dim=0),
             "labels": torch.cat(label_tensors, dim=0),
-            "pack_segment_ids": torch.cat(
-                [
-                    torch.full((sample.token_length,), fill_value=index + 1, dtype=torch.long)
-                    for index, sample in enumerate(samples)
-                ],
-                dim=0,
-            ),
-            "source_sample_num": len(samples),
+            "metadata": {
+                "schema_version": MLLM_METADATA_SCHEMA_VERSION,
+                "attention_segment_ids": torch.cat(
+                    [
+                        torch.full(
+                            (sample.token_length,),
+                            fill_value=index + 1,
+                            dtype=torch.long,
+                        )
+                        for index, sample in enumerate(samples)
+                    ],
+                    dim=0,
+                ),
+                "sample_count": len(samples),
+                "sample_records": sample_records,
+                "sample_spans": sample_spans,
+            },
         }
         if load_media:
             packed_sample.update(self.media_handler.merge_pack([sample.to_model_inputs() for sample in samples]))

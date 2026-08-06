@@ -8,17 +8,17 @@ import torch
 def build_qwen3_vl_packed_position_ids(
     *,
     input_ids: torch.Tensor,
-    pack_segment_ids: torch.Tensor,
+    attention_segment_ids: torch.Tensor,
     image_grid_thw: torch.Tensor | None,
     model_config: Any,
 ) -> torch.Tensor:
     """Build packed Qwen3-VL RoPE position ids with cumulative packed offsets."""
     if input_ids.ndim != 2:
         raise ValueError(f"Expected 2D input_ids, got shape {tuple(input_ids.shape)}.")
-    if pack_segment_ids.shape != input_ids.shape:
+    if attention_segment_ids.shape != input_ids.shape:
         raise ValueError(
-            "pack_segment_ids must have the same shape as input_ids, "
-            f"got {tuple(pack_segment_ids.shape)} vs {tuple(input_ids.shape)}."
+            "attention_segment_ids must have the same shape as input_ids, "
+            f"got {tuple(attention_segment_ids.shape)} vs {tuple(input_ids.shape)}."
         )
 
     device = input_ids.device
@@ -27,7 +27,7 @@ def build_qwen3_vl_packed_position_ids(
     image_cursor = 0
 
     for batch_index in range(batch_size):
-        segment_ids = pack_segment_ids[batch_index]
+        segment_ids = attention_segment_ids[batch_index]
         sample_tokens = input_ids[batch_index]
         next_position = 0
         for segment_id in segment_ids[segment_ids > 0].unique_consecutive().tolist():

@@ -7,7 +7,7 @@ from typing import Any
 import torch.nn as nn
 from torch.distributed.fsdp import FSDPModule, MixedPrecisionPolicy, fully_shard
 
-from mvp_engine.utils.log import logger
+from mvp_engine.observability import logger
 
 from . import _fsdp_plan as fsdp_plan
 

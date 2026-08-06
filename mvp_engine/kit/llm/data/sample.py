@@ -10,11 +10,12 @@ import torch
 from mvp_dataset.core import Assembler
 from mvp_dataset.core.resume import stable_fingerprint
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 from .schema import LLMSchemaHandler
 from .spec import LLMSampleSpec
 from .tokenization import LLMTokenizationHandler
+from .types import LLM_METADATA_SCHEMA_VERSION, SampleSpan
 
 
 @dataclass(slots=True, init=False)
@@ -122,6 +123,11 @@ class LLMSample:
         """Return the materialized token sequence length."""
         return len(self.input_ids)
 
+    @property
+    def metadata(self) -> dict[str, Any]:
+        """Return a shallow copy of the lightweight source metadata attached to this sample."""
+        return dict(self._metadata)
+
     def tokenize(self) -> LLMSample:
         """Materialize the first token chunk when this sample is still lazy."""
         if self._input_ids is not None:
@@ -147,19 +153,24 @@ class LLMSample:
         try:
             segments, metadata = self.schema_handler.normalize(self._raw)
             tokenized_chunks = self.tokenization_handler.tokenize(segments)
+            chunk_count = len(tokenized_chunks)
             chunks = [
                 LLMSample(
                     raw=self._raw,
                     schema_handler=self.schema_handler,
                     tokenization_handler=self.tokenization_handler,
-                    metadata={**metadata, "chunk_index": chunk_index},
+                    metadata={
+                        **metadata,
+                        "chunk_index": chunk_index,
+                        "chunk_count": chunk_count,
+                    },
                     input_ids=input_ids,
                     labels=labels,
                     attention_mask=attention_mask,
                 )
                 for chunk_index, (input_ids, labels, attention_mask) in enumerate(tokenized_chunks)
             ]
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - malformed source rows are intentionally dropped
             simple_info(exc, level="debug")
             return []
         return chunks
@@ -223,9 +234,17 @@ class LLMPack:
     input_ids: list[int]
     labels: list[int]
     attention_mask: list[int]
-    pack_segment_ids: list[int]
-    source_sample_num: int
+    attention_segment_ids: list[int]
+    sample_count: int
+    isolate_samples: bool
     position_ids: list[int] | None = None
+    sample_records: list[dict[str, Any]] = field(default_factory=list)
+    sample_spans: list[SampleSpan] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Validate the required packing policy."""
+        if not isinstance(self.isolate_samples, bool):
+            raise TypeError("LLMPack.isolate_samples must be a bool.")
 
     def to_model_inputs(self) -> dict[str, Any]:
         """Return this stream chunk as model-input tensors."""
@@ -233,8 +252,17 @@ class LLMPack:
             "input_ids": torch.tensor(self.input_ids, dtype=torch.long),
             "attention_mask": torch.tensor(self.attention_mask, dtype=torch.long),
             "labels": torch.tensor(self.labels, dtype=torch.long),
-            "pack_segment_ids": torch.tensor(self.pack_segment_ids, dtype=torch.long),
-            "source_sample_num": int(self.source_sample_num),
+            "metadata": {
+                "schema_version": LLM_METADATA_SCHEMA_VERSION,
+                "attention_segment_ids": torch.tensor(
+                    self.attention_segment_ids,
+                    dtype=torch.long,
+                ),
+                "isolate_samples": self.isolate_samples,
+                "sample_count": int(self.sample_count),
+                "sample_records": [dict(record) for record in self.sample_records],
+                "sample_spans": [dict(span) for span in self.sample_spans],
+            },
         }
         if self.position_ids is not None:
             model_inputs["position_ids"] = torch.tensor(self.position_ids, dtype=torch.long)

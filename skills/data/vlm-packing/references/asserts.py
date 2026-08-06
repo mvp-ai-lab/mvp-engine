@@ -40,7 +40,7 @@ def test_engine_structure(engine_class: type) -> None:
     assert declares_packing_spec or not uses_standard_data_kit, (
         "Standard MLLM engines should declare packing through MLLMPackingSpec."
     )
-    assert "pack_segment_ids" in source or any("prepare_packed" in name for name in calls), (
+    assert "attention_segment_ids" in source or any("prepare_packed" in name for name in calls), (
         "Engine must preserve or prepare packed metadata before model forward."
     )
     assert not uses_standard_data_kit or re.search(r"\bconfig\.data\.packing\b", source) is None, (
@@ -52,13 +52,13 @@ def assert_train_pre_step_end(result: Any) -> None:
     """After device transfer, verify packed batches carry valid metadata."""
     result = _extract_batch(result)
     assert isinstance(result, dict), "train_pre_step must return a batch dictionary."
-    assert "source_sample_num" in result, "Packed batches must include source_sample_num."
-    assert torch.is_tensor(result["source_sample_num"]), "source_sample_num must be a tensor after collation."
-
-    if "pack_segment_ids" in result:
-        segment_ids = result["pack_segment_ids"]
-        assert segment_ids.shape == result["input_ids"].shape, "pack_segment_ids must match input_ids shape."
-        assert int(segment_ids.max().item()) >= 1, "Packed batch must contain at least one active segment."
+    metadata = result.get("metadata")
+    assert isinstance(metadata, dict), "Packed batches must include metadata."
+    assert int(metadata.get("sample_count", 0)) > 0, "Packed metadata must include sample_count."
+    segment_ids = metadata.get("attention_segment_ids")
+    assert torch.is_tensor(segment_ids), "Packed metadata must include attention_segment_ids."
+    assert segment_ids.shape == result["input_ids"].shape, "attention_segment_ids must match input_ids shape."
+    assert int(segment_ids.max().item()) >= 1, "Packed batch must contain at least one active segment."
 
 
 def _extract_batch(result: Any) -> Any:

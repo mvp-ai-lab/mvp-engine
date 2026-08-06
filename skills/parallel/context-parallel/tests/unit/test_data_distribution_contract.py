@@ -36,7 +36,7 @@ class Engine:
     def prepare_dataloader(self):
         distribution = self.kit.build_distribution_spec(parallel_mesh=self.parallel_mesh)
         spec = DataSpec(distribution=distribution)
-        dataset = self.kit.build_dataset(spec)
+        dataset = self.kit.build_dataset(spec, guard_mode="skip")
         return self.kit.build_dataloader(dataset, spec)
 """
     )
@@ -52,7 +52,7 @@ class Engine:
         distribution = self.kit.build_distribution_spec(parallel_mesh=self.parallel_mesh)
         correct_spec = DataSpec(distribution=distribution)
         wrong_spec = DataSpec(distribution=None)
-        dataset = self.kit.build_dataset(wrong_spec)
+        dataset = self.kit.build_dataset(wrong_spec, guard_mode="skip")
         return self.kit.build_dataloader(dataset, correct_spec)
 """
     )
@@ -68,7 +68,7 @@ class Engine:
         distribution = self.kit.build_distribution_spec(parallel_mesh=self.parallel_mesh)
         first_spec = DataSpec(distribution=distribution)
         second_spec = DataSpec(distribution=distribution)
-        dataset = self.kit.build_dataset(first_spec)
+        dataset = self.kit.build_dataset(first_spec, guard_mode="skip")
         return self.kit.build_dataloader(dataset, second_spec)
 """
     )

@@ -6,11 +6,10 @@ deterministic: false
 
 project:
   name: "minimal-vlm"
-  dir: "./outputs"
+  root: "./outputs"
 
 log:
   interval: 1
-  accumulation_size: 1
   timer_window_size: 10
 
 parallel:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,7 +11,6 @@ import torch
 from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, LLMEngine, MicrobatchContext
 from mvp_engine.kit import (
-    MFUKit,
     MLLMDataKit,
     MLLMDataSpec,
     MLLMLoaderSpec,
@@ -22,13 +20,12 @@ from mvp_engine.kit import (
     MLLMSourceSpec,
     MLLMStepEstimationKit,
     ModelInputs,
-    OptimKit,
     QwenVLChatSchemaHandler,
     QwenVLMediaHandler,
     QwenVLTokenizationHandler,
 )
-from mvp_engine.kit.loss import apply_chunked_token_loss_patch
-from mvp_engine.utils.log import logger
+from mvp_engine.kit.loss import patch_chunked_token_loss
+from mvp_engine.observability import logger
 
 from ..configs.schema import Qwen3VLConfig
 from ..model import (
@@ -54,18 +51,13 @@ class Qwen3VLEngine(LLMEngine):
     data_kit: MLLMDataKit
     model_kit: MLLMModelKit
     step_estimation_kit: MLLMStepEstimationKit
-    mfu_kit: MFUKit
-    optim_kit: OptimKit
 
     def __init__(self, config):
         """Initialize Qwen3-VL-local distributed state and metric reducers."""
         super().__init__(config)
-        self.config.resolve_batching_config(data_parallel_world_size=self.parallel_mesh.dp.world_size)
         self.data_kit = MLLMDataKit()
         self.model_kit = MLLMModelKit()
         self.step_estimation_kit = MLLMStepEstimationKit()
-        self.mfu_kit = MFUKit()
-        self.optim_kit = OptimKit()
 
     def prepare_dataloader(self, workflow: str = "train"):
         """Build the train dataloader over preprocessed multimodal samples.
@@ -179,8 +171,10 @@ class Qwen3VLEngine(LLMEngine):
         ).to(self.device)
         logger.info(f"Model name: {model.__class__.__name__}")
 
-        model = self.model_kit.apply_model_patches(model, [patch_qwen3vl_conv3d, patch_qwen3vl_model_flops])
-        model = apply_chunked_token_loss_patch(model)
+        model = self.model_kit.apply_model_patches(
+            model,
+            [patch_qwen3vl_conv3d, patch_qwen3vl_model_flops, patch_chunked_token_loss],
+        )
 
         model = self.model_kit.apply_freeze_policy(
             model,
@@ -209,33 +203,6 @@ class Qwen3VLEngine(LLMEngine):
         provider = Qwen3VLParallelPlanProvider()
         return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
-    def prepare_optimizer(self) -> torch.optim.Optimizer:
-        """Construct AdamW.
-
-        Returns:
-            The optimizer used by this recipe.
-        """
-        return self.optim_kit.build_optimizer(
-            self.model,
-            optimizer=self.config.optim.optimizer,
-            lr=float(self.config.optim.lr),
-            weight_decay=float(self.config.optim.weight_decay),
-        )
-
-    def prepare_scheduler(self):
-        """Construct the learning-rate schedule used by this recipe.
-
-        Returns:
-            The Hugging Face cosine scheduler used by this recipe.
-        """
-        warmup_steps = math.ceil(self.total_steps * float(self.config.optim.warmup_ratio))
-        return self.optim_kit.build_lr_scheduler(
-            optimizer=self.optimizer,
-            lr_scheduler="cosine",
-            num_warmup_steps=warmup_steps,
-            num_training_steps=self.total_steps,
-        )
-
     def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Prepare one micro-batch for forward.
 
@@ -244,7 +211,6 @@ class Qwen3VLEngine(LLMEngine):
         mixed-precision dtype.
         """
         batch: ModelInputs = self.data_kit.to_device(ctx.data, self.device)
-        ctx.sample_count = int(batch["num_source_samples"].sum())
 
         batch = prepare_packed_model_inputs(
             batch,
@@ -255,57 +221,3 @@ class Qwen3VLEngine(LLMEngine):
 
         ctx.data = self.data_kit.to_device(batch, self.device)
         return ctx
-
-    def forward_step(self, ctx: MicrobatchContext) -> None:
-        """Run one forward pass and collect micro-batch training metrics.
-
-        The patched model returns unreduced per-token CE loss. Token counts and
-        local FLOPs are carried into later hooks for accumulation-window
-        reduction and logging.
-        """
-        data: ModelInputs = ctx.data
-        with torch.autocast(
-            device_type=self.device_type,
-            dtype=self.dtype,
-            enabled=self.dtype != torch.float32,
-        ):
-            model_inputs = {
-                key: value
-                for key, value in data.items()
-                if key not in {"pack_segment_ids", "total_tokens", "effective_tokens"}
-            }
-            outputs = self.model(**model_inputs)
-
-        flops_attention_mask = data.get("pack_segment_ids")
-        if flops_attention_mask is None:
-            flops_attention_mask = data.get("attention_mask")
-        self.mfu_kit.accumulate_microbatch(
-            model=self.unwrapped_model,
-            batch_size=int(data["input_ids"].shape[0]),
-            seq_len=int(data["input_ids"].shape[1]),
-            attention_mask=flops_attention_mask,
-            image_grid_thw=data.get("image_grid_thw"),
-            is_training=True,
-            freeze_vit=bool(self.config.model.freeze_vit),
-            freeze_projector=bool(self.config.model.freeze_projector),
-            freeze_llm=bool(self.config.model.freeze_llm),
-        )
-
-        ctx.outputs = {
-            "loss": outputs.loss,
-            "logs": {
-                "train/loss": 0,
-            },
-        }
-
-    def train_post_step(self, ctx: MicrobatchContext) -> None:
-        """Add recipe-specific MFU metrics to shared token-loss logging."""
-        assert ctx.outputs is not None, "The forward step must populate ctx.outputs."
-        ctx.outputs["logs"].update(
-            self.mfu_kit.build_log(
-                device_type=self.device.type,
-                precision=str(self.config.optim.mixed_precision),
-                step_time_seconds=float(self.timer.progress_time_latest),
-            )
-        )
-        super().train_post_step(ctx)

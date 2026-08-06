@@ -7,6 +7,8 @@ from typing import Any, NotRequired, TypedDict
 
 import torch
 
+MLLM_METADATA_SCHEMA_VERSION = 1
+
 
 @dataclass(frozen=True, slots=True)
 class MLLMMediaSlot:
@@ -54,11 +56,7 @@ class ModelInputs(TypedDict):
     attention_mask: torch.Tensor | None
     labels: torch.Tensor
     shift_labels: torch.Tensor
-    pack_segment_ids: torch.Tensor
-    source_sample_num: torch.Tensor
-    num_input_tokens: torch.Tensor
-    num_loss_tokens: torch.Tensor
-    num_source_samples: torch.Tensor
+    metadata: dict[str, Any]
     pixel_values: NotRequired[torch.Tensor]
     pixel_values_videos: NotRequired[torch.Tensor]
     image_grid_thw: NotRequired[torch.Tensor]
@@ -68,5 +66,3 @@ class ModelInputs(TypedDict):
     cu_seq_lens_k: NotRequired[torch.Tensor]
     max_length_q: NotRequired[int]
     max_length_k: NotRequired[int]
-    total_tokens: NotRequired[int]
-    effective_tokens: NotRequired[int]

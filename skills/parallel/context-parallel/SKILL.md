@@ -53,7 +53,7 @@ Identify these before editing:
 - attention runtime class names and Q/K/V layout (`BHSD` or `BSHD`);
 - dense sequence fields and their split dimension;
 - model-family fields such as image/video/audio rows and their split unit;
-- how labels, `shift_labels`, `position_ids`, `pack_segment_ids`, and
+- how labels, `shift_labels`, `position_ids`, `metadata.attention_segment_ids`, and
   `cu_seq_lens*` are built;
 - how dataloader distribution excludes context ranks and how a smoke hook can
   identify one logical sample before CP slicing;
@@ -233,7 +233,9 @@ cp_sequence_specs = [
     CPSequenceSpec("attention_mask", dim=1, pad_value=0),
     CPSequenceSpec("labels", dim=1, pad_value=-100),
     CPSequenceSpec("shift_labels", dim=1, pad_value=-100),
-    CPSequenceSpec("pack_segment_ids", dim=1, pad_value=0),
+    CPSequenceSpec("metadata.attention_segment_ids", dim=1, pad_value=0),
+    CPSequenceSpec("metadata.token_source_ids", dim=1, pad_value=-1),
+    CPSequenceSpec("metadata.loss_token_source_ids", dim=1, pad_value=-1),
     CPSequenceSpec("position_ids", dim=2, pad_value=0),
 ]
 
@@ -357,9 +359,9 @@ Keep runtime plumbing portable and bounded:
   and never deletes or reuses results;
 - choose a smoke sample that exercises padding and every required model-family
   path. Record the exact executed command, exit status, actual mesh, completed
-  step, effective tokens, loss, and non-empty CP gradient-sync stats;
+  step, loss token count, loss, and non-empty CP gradient-sync stats;
 - compare real CP-off and CP-on runs at equal data-parallel world size and
-  effective batch. The canonical probe requires actual effective tokens, loss,
+  effective batch. The canonical probe requires actual loss token counts, loss,
   and post-sync gradient norm; it enforces exact tokens, loss relative error at
   most 0.005, and gradient-norm relative error at most 0.02. A CP-on variant
   with actual context size 1 is not evidence;

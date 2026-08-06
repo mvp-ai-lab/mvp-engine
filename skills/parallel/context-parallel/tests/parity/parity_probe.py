@@ -13,7 +13,7 @@ Test metadata:
 
 What this checks:
 - The parity runner executes real CP-off and CP-on variants.
-- Canonical observers collect actual effective tokens, normalized loss, and
+- Canonical observers collect actual loss token counts, normalized loss, and
   post-sync gradient norm from a completed optimizer step.
 - Each run records arbitrary JSON-serializable evidence from the actual recipe
   path.
@@ -69,7 +69,7 @@ EXPECTED_CP_ON_CONTEXT_SIZE: int | None = None
 EXPECTED_DATA_PARALLEL_WORLD_SIZE: int | None = None
 EXPECTED_GLOBAL_BATCH_SIZE: int | None = None
 PARITY_SEMANTIC_CHECKS: tuple[str, ...] = ()
-_CORE_EVIDENCE_KEYS = ("effective_tokens", "loss", "gradient_norm")
+_CORE_EVIDENCE_KEYS = ("loss_token_count", "loss", "gradient_norm")
 _LOSS_REL_TOLERANCE = 0.005
 _GRADIENT_REL_TOLERANCE = 0.02
 
@@ -144,7 +144,7 @@ class CPOffOnEvidenceProbe(ParityProbe):
 
     def inject(self, *, engine, ctx: ParityContext, variant: ParityVariant, rank: int) -> None:
         """Install recipe-local observers before one variant run."""
-        setattr(engine, "_cp_parity_start_step", int(engine.train_loop.state.steps_completed))
+        engine._cp_parity_start_step = int(engine.train_loop.state.steps_completed)
         injector = ctx.setting("PARITY_EVIDENCE_INJECTOR", PARITY_EVIDENCE_INJECTOR)
         if injector is not None:
             assert callable(injector), "PARITY_EVIDENCE_INJECTOR must be callable when set."
@@ -256,7 +256,7 @@ def _install_core_observers(engine, extractor, gradient_observer_installer) -> N
     if extractor is not None:
         assert callable(extractor), "PARITY_CORE_EVIDENCE_EXTRACTOR must be callable when set."
     observations: list[dict[str, object]] = []
-    setattr(engine, "_cp_parity_core_observations", observations)
+    engine._cp_parity_core_observations = observations
     _install_gradient_norm_observer(engine, gradient_observer_installer)
 
     def after_optimizer(_engine, _result, step_ctx) -> None:
@@ -301,7 +301,7 @@ def _install_gradient_norm_observer(engine, installer) -> None:
             if namespace.get(clip_name) is capture_clip:
                 namespace[clip_name] = previous_clip
 
-    setattr(engine, "optimizer_step", observed_optimizer_step)
+    engine.optimizer_step = observed_optimizer_step
 
 
 def _optimizer_clip_target(engine) -> tuple[dict, str]:
@@ -328,13 +328,17 @@ def _default_core_evidence(step_ctx, engine) -> dict[str, object]:
     data = step_ctx.data if isinstance(step_ctx.data, Mapping) else {}
     evidence: dict[str, object] = {}
 
-    effective_tokens = outputs.get("global_effective_token_count", data.get("effective_tokens"))
-    if effective_tokens is not None:
-        evidence["effective_tokens"] = int(_number(effective_tokens, name="effective_tokens"))
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), Mapping) else {}
+    loss_token_count = outputs.get(
+        "global_loss_token_count",
+        metadata.get("loss_token_count"),
+    )
+    if loss_token_count is not None:
+        evidence["loss_token_count"] = int(_number(loss_token_count, name="loss_token_count"))
 
     loss_sum = outputs.get("global_loss_sum")
-    if loss_sum is not None and "effective_tokens" in evidence:
-        evidence["loss"] = _number(loss_sum, name="loss_sum") / int(evidence["effective_tokens"])
+    if loss_sum is not None and "loss_token_count" in evidence:
+        evidence["loss"] = _number(loss_sum, name="loss_sum") / int(evidence["loss_token_count"])
     elif "loss" in outputs:
         loss = outputs["loss"]
         if not hasattr(loss, "numel") or int(loss.numel()) == 1:
@@ -408,11 +412,9 @@ def _assert_runtime_variants(ctx: ParityContext, cp_off: list[dict], cp_on: list
 def _assert_core_parity(cp_off: list[dict], cp_on: list[dict]) -> None:
     off = [_probe_recipe(item, "cp_off") for item in cp_off]
     on = [_probe_recipe(item, "cp_on") for item in cp_on]
-    off_tokens = {int(item["effective_tokens"]) for item in off}
-    on_tokens = {int(item["effective_tokens"]) for item in on}
-    assert len(off_tokens) == 1 and off_tokens == on_tokens, (
-        "CP-off and CP-on effective token counts must match exactly."
-    )
+    off_tokens = {int(item["loss_token_count"]) for item in off}
+    on_tokens = {int(item["loss_token_count"]) for item in on}
+    assert len(off_tokens) == 1 and off_tokens == on_tokens, "CP-off and CP-on loss token counts must match exactly."
     for key, tolerance, name in (
         ("loss", _LOSS_REL_TOLERANCE, "loss"),
         ("gradient_norm", _GRADIENT_REL_TOLERANCE, "gradient norm"),
@@ -437,11 +439,11 @@ def _assert_core_parity(cp_off: list[dict], cp_on: list[dict]) -> None:
 
 
 def _assert_core_values(evidence: Mapping, *, variant_name: str, rank: int) -> None:
-    effective_tokens = evidence["effective_tokens"]
-    assert isinstance(effective_tokens, int) and not isinstance(effective_tokens, bool), (
-        f"{variant_name} rank {rank} effective_tokens must be an int."
+    loss_token_count = evidence["loss_token_count"]
+    assert isinstance(loss_token_count, int) and not isinstance(loss_token_count, bool), (
+        f"{variant_name} rank {rank} loss_token_count must be an int."
     )
-    assert effective_tokens > 0, f"{variant_name} rank {rank} effective_tokens must be positive."
+    assert loss_token_count > 0, f"{variant_name} rank {rank} loss_token_count must be positive."
     for key in ("loss", "gradient_norm"):
         value = evidence[key]
         assert isinstance(value, (int, float)) and not isinstance(value, bool), (

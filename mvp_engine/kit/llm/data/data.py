@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 from operator import methodcaller
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from mvp_dataset import Dataset, TorchLoader
@@ -58,7 +58,12 @@ class LLMDataKit:
             tokenizer.pad_token = tokenizer.eos_token
         return tokenizer
 
-    def build_dataset(self, spec: LLMDataSpec) -> Dataset:
+    def build_dataset(
+        self,
+        spec: LLMDataSpec,
+        *,
+        guard_mode: Literal["skip", "failfast"],
+    ) -> Dataset:
         """Build the source, guard, sample, packing, and model-input pipeline."""
         source = spec.source
         distribution = spec.distribution
@@ -76,21 +81,27 @@ class LLMDataKit:
             source.dataset_path,
             context=context,
             resample=source.resample,
-            shuffle_mode="chunk",
+            shuffle_mode=source.shuffle_mode,
         )
-        dataset = dataset.assemble(partial(LLMRawRowGuard, schema_handler=spec.sample.schema_handler))
+        dataset = self.prepare_source_dataset(dataset, spec)
+        dataset = dataset.assemble(partial(LLMRawRowGuard, mode=guard_mode, schema_handler=spec.sample.schema_handler))
         dataset = dataset.assemble(partial(LLMSampleAssembler, spec.sample))
-        dataset = dataset.assemble(LLMSampleGuard)
+        dataset = dataset.assemble(partial(LLMSampleGuard, mode=guard_mode))
         assembler_cls = spec.packing.assembler_cls or LLMPackingAssembler
         dataset = dataset.assemble(partial(assembler_cls, spec.packing))
         dataset = dataset.map(methodcaller("to_model_inputs"))
         dataset = dataset.assemble(
             partial(
                 LLMModelInputGuard,
+                mode=guard_mode,
                 ignore_index=spec.sample.tokenization_handler.ignore_index,
                 verbose=False,
             )
         )
+        return dataset
+
+    def prepare_source_dataset(self, dataset: Dataset, spec: LLMDataSpec) -> Dataset:
+        """Apply optional source-level transformations before sample assembly."""
         return dataset
 
     def build_collator(
@@ -133,10 +144,15 @@ class LLMDataKit:
         )
 
     def to_device(self, batch: ModelInputs, device: torch.device) -> ModelInputs:
-        """Move all tensor fields of a batch to the target device."""
+        """Move forward tensors and required layout metadata to the target device."""
         batch_on_device: dict[str, Any] = {}
         for key, value in batch.items():
-            batch_on_device[key] = value.to(device) if isinstance(value, torch.Tensor) else value
+            if key == "metadata":
+                metadata = dict(value)
+                metadata["attention_segment_ids"] = metadata["attention_segment_ids"].to(device)
+                batch_on_device[key] = metadata
+            else:
+                batch_on_device[key] = value.to(device) if isinstance(value, torch.Tensor) else value
         return batch_on_device
 
 

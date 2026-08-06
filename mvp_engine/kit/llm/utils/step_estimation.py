@@ -8,7 +8,7 @@ import torch
 import torch.distributed as dist
 
 from mvp_engine.kit.util.step_counting import StepCountingKit, samples_per_step
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 
 @dataclass(frozen=True, slots=True)

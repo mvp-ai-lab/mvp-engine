@@ -15,18 +15,21 @@ def test_config_structure(config: Any) -> None:
     """Verify the config exposes fields needed to interpret MFU scope."""
     optim = config.get("optim") if isinstance(config, dict) else getattr(config, "optim", None)
     parallel = config.get("parallel") if isinstance(config, dict) else getattr(config, "parallel", None)
+    hooks = config.get("hooks") if isinstance(config, dict) else getattr(config, "hooks", None)
 
     assert optim is not None, "Config must expose optim for precision lookup."
     assert getattr(optim, "mixed_precision", None) is not None, "Config must expose optim.mixed_precision."
     assert parallel is not None, "Config must expose parallel for distributed MFU scope."
     assert getattr(parallel, "mesh", None) is not None, "Config must expose parallel.mesh."
+    assert hooks is not None, "Config must expose hooks for MFU registration."
+    assert getattr(hooks, "mfu", None) is not None, "Config must expose hooks.mfu."
 
 
 def test_engine_structure(engine_class: type) -> None:
-    """Verify the engine routes MFU through MFUKit."""
+    """Verify the engine routes MFU through MFUHook."""
     source = "\n".join(
         textwrap.dedent(inspect.getsource(method))
-        for name in ("forward_step", "train_post_step")
+        for name in ("prepare_hooks",)
         if (method := getattr(engine_class, name, None)) is not None
     )
     tree = ast.parse(source or "pass")
@@ -36,14 +39,9 @@ def test_engine_structure(engine_class: type) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name)
     }
 
-    assert "accumulate_microbatch" in call_names, "forward_step must call MFUKit.accumulate_microbatch(...)."
-    assert "build_log" in call_names, "train_post_step must call MFUKit.build_log(...)."
-    assert "calculate_model_flops" in source or "model=" in source, (
-        "MFUKit must receive model FLOPs or a model that can calculate them."
-    )
-    assert "step_time_seconds" in source or "progress_time_latest" in source, (
-        "MFU logging must use real optimizer-step timing."
-    )
+    assert "MFUHook" in source, "prepare_hooks must register MFUHook."
+    assert "from_config" in call_names, "prepare_hooks must build MFUHook from shared config."
+    assert "model_flops_provider" in source, "MFUHook must receive a recipe/model FLOPs provider."
 
 
 def assert_train_post_step_end(engine: Any, ctx: Any) -> None:

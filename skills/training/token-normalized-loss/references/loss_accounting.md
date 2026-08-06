@@ -91,20 +91,20 @@ applies this **engine policy** before `accumulate_microbatch`:
 
 ```python
 loss_sum = loss_sum * 0.0
-effective_tokens = 1
+loss_token_count = 1
 ```
 
 Effects:
 
 - the micro-batch contributes zero to the loss sum and to backward;
-- a unit effective-token count is still accumulated so the window denominator
+- a unit loss-token count is still accumulated so the window denominator
   stays positive even if every micro-batch in the window is skipped for spike
   reasons (subject to other ranks/window totals);
-- `total_tokens` is unchanged (still the real batch total).
+- `input_token_count` is unchanged (still the real batch input-token total).
 
 This unit-token keep-alive is deliberately an engine policy, not a kit default.
 Recipes that override `loss_step` may choose a different skip accounting, but
-must keep the window reducible (`global_effective_tokens > 0`).
+must keep the window reducible (`global_loss_token_count > 0`).
 
 ## Operation Order
 
@@ -130,8 +130,8 @@ Use reduced global values:
 
 ```python
 logs["train/loss"] = global_loss_sum / global_effective_token_count
-logs["tokens/total"] = global_total_token_count
-logs["tokens/effective"] = global_effective_token_count
+logs["tokens/input"] = global_input_token_count
+logs["tokens/loss"] = global_loss_token_count
 logs["perf/toks_per_sec"] = global_total_token_count / step_time_seconds
 ```
 

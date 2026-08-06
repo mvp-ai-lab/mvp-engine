@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import MethodType
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -69,6 +71,28 @@ def patch_qwen3vl_model_flops(model):
     """Inject Qwen3-VL FLOPs estimation into the runtime model instance."""
     model.calculate_model_flops = MethodType(calculate_model_flops, model)
     return model
+
+
+def calculate_openbee_batch_flops(
+    *,
+    model: Any,
+    batch: Mapping[str, Any],
+    freeze_vit: bool,
+    freeze_projector: bool,
+    freeze_llm: bool,
+) -> float:
+    """Calculate logical OpenBee FLOPs from one CPU batch."""
+    attention_mask = batch["metadata"]["attention_segment_ids"]
+    return model.calculate_model_flops(
+        batch_size=int(batch["input_ids"].shape[0]),
+        seq_len=int(batch["input_ids"].shape[1]),
+        attention_mask=attention_mask,
+        image_grid_thw=batch.get("image_grid_thw"),
+        is_training=True,
+        freeze_vit=freeze_vit,
+        freeze_projector=freeze_projector,
+        freeze_llm=freeze_llm,
+    )
 
 
 def _count_attention_token_pairs(

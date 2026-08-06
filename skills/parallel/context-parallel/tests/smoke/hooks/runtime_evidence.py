@@ -37,7 +37,7 @@ from mvp_engine.testing.smoke import smoke_assertion
 RUNTIME_EVIDENCE_EXTRACTOR = None
 RUNTIME_EVIDENCE_REQUIRED_KEYS: tuple[str, ...] = ()
 _OBS_ATTR = "_cp_smoke_runtime_evidence"
-_CORE_STEP_KEYS = ("effective_tokens", "loss")
+_CORE_STEP_KEYS = ("loss_token_count", "loss")
 
 
 @smoke_assertion(
@@ -137,25 +137,26 @@ def _default_step_evidence(ctx) -> dict[str, object]:
     evidence: dict[str, object] = {
         "is_step_end": bool(ctx.is_step_end),
     }
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), Mapping) else {}
     for source, source_key, target_key in (
-        (data, "effective_tokens", "local_effective_tokens"),
-        (data, "total_tokens", "local_total_tokens"),
-        (outputs, "global_effective_token_count", "effective_tokens"),
-        (outputs, "global_total_token_count", "total_tokens"),
+        (metadata, "loss_token_count", "local_loss_token_count"),
+        (metadata, "input_token_count", "local_input_token_count"),
+        (outputs, "global_loss_token_count", "loss_token_count"),
+        (outputs, "global_input_token_count", "input_token_count"),
         (outputs, "global_loss_sum", "loss_sum"),
     ):
         if source_key in source:
             evidence[target_key] = _json_scalar(source[source_key])
 
-    if "effective_tokens" not in evidence and "local_effective_tokens" in evidence:
-        evidence["effective_tokens"] = evidence["local_effective_tokens"]
-    if "total_tokens" not in evidence and "local_total_tokens" in evidence:
-        evidence["total_tokens"] = evidence["local_total_tokens"]
+    if "loss_token_count" not in evidence and "local_loss_token_count" in evidence:
+        evidence["loss_token_count"] = evidence["local_loss_token_count"]
+    if "input_token_count" not in evidence and "local_input_token_count" in evidence:
+        evidence["input_token_count"] = evidence["local_input_token_count"]
 
-    if "loss_sum" in evidence and "effective_tokens" in evidence:
-        effective_tokens = int(evidence["effective_tokens"])
-        assert effective_tokens > 0, "Effective token count must be positive."
-        evidence["loss"] = float(evidence["loss_sum"]) / effective_tokens
+    if "loss_sum" in evidence and "loss_token_count" in evidence:
+        loss_token_count = int(evidence["loss_token_count"])
+        assert loss_token_count > 0, "Loss token count must be positive."
+        evidence["loss"] = float(evidence["loss_sum"]) / loss_token_count
     elif "loss" in outputs:
         loss = outputs["loss"]
         if not isinstance(loss, torch.Tensor) or loss.numel() == 1:

@@ -1,0 +1,27 @@
+# Demo evaluation config group. Compose with `+evaluation=demo`.
+enabled: true
+interval_steps: 1000
+run_at_start: false
+run_at_end: true
+
+datasets:
+  validation_demo:
+    text_field: "data"
+    sources:
+      - name: "validation_demo"
+        path: "/path/to/validation.lance"
+        dataset_source: "lance"
+        shuffle_mode: "none"
+        resample: false
+        weight: 1
+        id_field: "id"
+        include_ids_file: null
+        exclude_ids_file: null
+    mix_strategy: "weighted_random"
+    packing_tail_policy: "pad"
+    packing_isolate_samples: false
+    max_seq_len: 4096
+    batch_size: 1
+    num_workers: 2
+    post_mix_shuffle:
+      enabled: false

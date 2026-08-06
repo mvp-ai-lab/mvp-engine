@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterable
 from dataclasses import dataclass
 from types import MethodType
-from typing import Any, Iterable
+from typing import Any
 
 import torch
 import torch.distributed as dist
@@ -20,8 +21,8 @@ from .loss import LossGuard
 class TokenLossStats:
     """Reduced accumulation-window token loss statistics."""
 
-    global_total_tokens: int
-    global_effective_tokens: int
+    global_input_token_count: int
+    global_loss_token_count: int
     global_loss_sum: float
 
 
@@ -119,11 +120,17 @@ class TokenNormedLossKit:
         )
         self.reset()
 
-    def guard_loss(self, loss_sum: torch.Tensor | float, token_count: int, *, step: int = 0) -> bool:
+    def guard_loss(
+        self,
+        loss_sum: torch.Tensor | float,
+        loss_token_count: int,
+        *,
+        step: int = 0,
+    ) -> bool:
         """Return whether the token-normed loss sum should participate in backward."""
         return not self.loss_guard.check(
             loss_sum,
-            int(token_count),
+            int(loss_token_count),
             step=step,
             device=self.device,
         )
@@ -132,24 +139,24 @@ class TokenNormedLossKit:
         self,
         *,
         loss_sum: torch.Tensor,
-        effective_tokens: int,
-        total_tokens: int,
+        loss_token_count: int,
+        input_token_count: int,
     ) -> torch.Tensor:
         """Accumulate one micro-batch and return its unnormalized loss sum."""
-        if effective_tokens < 0 or total_tokens < 0:
+        if loss_token_count < 0 or input_token_count < 0:
             raise ValueError("Token counts must be non-negative.")
-        if effective_tokens > total_tokens:
-            raise ValueError("effective_tokens must not exceed total_tokens.")
+        if loss_token_count > input_token_count:
+            raise ValueError("loss_token_count must not exceed input_token_count.")
 
-        self._total_tokens += total_tokens
-        self._effective_tokens += effective_tokens
+        self._input_token_count += input_token_count
+        self._loss_token_count += loss_token_count
         self._loss_sum += loss_sum.detach().to(device=self.device, dtype=torch.float32)
         return loss_sum
 
     def reduce_window(self) -> TokenLossStats:
         """Reduce local window stats across distributed ranks."""
         token_values = torch.tensor(
-            [self._total_tokens, self._effective_tokens],
+            [self._input_token_count, self._loss_token_count],
             device=self.device,
             dtype=torch.int64,
         )
@@ -158,24 +165,24 @@ class TokenNormedLossKit:
             dist.all_reduce(token_values, op=dist.ReduceOp.SUM, group=self.stats_group)
             dist.all_reduce(loss_sum, op=dist.ReduceOp.SUM, group=self.stats_group)
 
-        global_effective_tokens = int(token_values[1].item())
-        if global_effective_tokens <= 0:
+        global_loss_token_count = int(token_values[1].item())
+        if global_loss_token_count <= 0:
             raise ValueError("Accumulation window must contain at least one supervised token.")
-        global_total_tokens = int(token_values[0].item())
-        if global_effective_tokens > global_total_tokens:
-            raise ValueError("Reduced effective token count must not exceed total token count.")
+        global_input_token_count = int(token_values[0].item())
+        if global_loss_token_count > global_input_token_count:
+            raise ValueError("Reduced loss token count must not exceed input token count.")
         if not bool(torch.isfinite(loss_sum).item()):
             raise ValueError("Reduced token loss sum must be finite.")
 
         return TokenLossStats(
-            global_total_tokens=global_total_tokens,
-            global_effective_tokens=global_effective_tokens,
+            global_input_token_count=global_input_token_count,
+            global_loss_token_count=global_loss_token_count,
             global_loss_sum=float(loss_sum.item()),
         )
 
     def rescale_grads(self, parameters: Iterable[torch.nn.Parameter], stats: TokenLossStats) -> None:
         """Apply final token-normed scaling to accumulated gradients."""
-        gradient_scale = 1 / stats.global_effective_tokens
+        gradient_scale = 1 / stats.global_loss_token_count
         with torch.no_grad():
             for parameter in parameters:
                 if parameter.grad is not None:
@@ -183,18 +190,18 @@ class TokenNormedLossKit:
 
     def reset(self) -> None:
         """Clear all state for a new accumulation window."""
-        self._total_tokens = 0
-        self._effective_tokens = 0
+        self._input_token_count = 0
+        self._loss_token_count = 0
         self._loss_sum = torch.zeros((), device=self.device, dtype=torch.float32)
 
 
-def apply_chunked_token_loss_patch(
+def patch_chunked_token_loss(
     model: torch.nn.Module,
     *,
     chunk_size: int = 4096,
     output_cls: type | None = None,
 ) -> torch.nn.Module:
-    """Patch a causal LM forward to compute unreduced CE loss in logits chunks."""
+    """Patch a causal LM forward to compute unreduced fp32 CE loss in logits chunks."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive.")
     if not hasattr(model, "model"):
@@ -254,7 +261,7 @@ def apply_chunked_token_loss_patch(
             loss_chunks = []
             for start in range(0, flat_hidden_states.size(0), chunk_size):
                 end = min(start + chunk_size, flat_hidden_states.size(0))
-                chunk_logits = F.linear(flat_hidden_states[start:end], self.lm_head.weight, lm_head_bias)
+                chunk_logits = F.linear(flat_hidden_states[start:end], self.lm_head.weight, lm_head_bias).float()
                 chunk_labels = flat_labels[start:end]
                 chunk_loss = None
                 if loss_function is not None:

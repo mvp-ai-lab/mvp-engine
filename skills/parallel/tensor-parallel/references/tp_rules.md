@@ -62,6 +62,9 @@ TPPlanSpec(
   partitioned across TP ranks.
 - Keep rules at repeated compute block granularity. Do not plan unrelated helper
   modules just because they contain a small linear.
+- Declare `parameter_grad_sums` for replicated parameters whose gradients are
+  partial per TP rank (e.g. per-head Q/K norms). See
+  `Parameter Gradient SUMs Under TP` for the do/don't list.
 - Do not represent TP plans in YAML unless the user explicitly asks for a
   config-driven mechanism.
 
@@ -150,6 +153,82 @@ Keep postprocessors idempotent. Prefer updating derived module fields over
 mutating config objects. Attach postprocess on the same `TPAction` as the
 placements.
 
+## Parameter Gradient SUMs Under TP
+
+Col-parallel projections shard their output feature dimension across TP ranks.
+A replicated parameter that consumes those local shards accumulates only a
+partial gradient on each rank. Declare such parameters on
+`TPPlanSpec.parameter_grad_sums` so the engine SUMs their gradients across the
+TP group before the optimizer step.
+
+Required action:
+
+- declare replicated parameters with rank-partial gradients using
+  `ParameterGradSumAction` on `TPPlanSpec.parameter_grad_sums`;
+- SUM (not average) across the tensor mesh: each TP rank owns a disjoint slice
+  of the consumed sharded dimension, so the full gradient is the sum of the
+  local contributions.
+
+TP gradient SUMs (owner `tensor_sequence`) run through
+`grad_accumulation_scope` / `reduce_cp_tp_parameter_grads` after the
+accumulation window closes, before clipping and the optimizer step.
+
+Typical case — per-head Q/K norms (Qwen3-style attention):
+
+`q_norm` / `k_norm` normalize the local Q/K slice head-by-head over
+`head_dim`. The weight stays replicated (`head_dim` is never sharded), but
+each rank accumulates gradients only for its local heads:
+
+```python
+from mvp_engine.distributed import ParameterGradSumAction
+from mvp_engine.distributed.core.rules import ModuleRuleSpec, ModuleSelector
+from mvp_engine.distributed.tp import TPAction, TPPlacement, TPPlanSpec
+
+TPPlanSpec(
+    rules=(...),
+    parameter_grad_sums=(
+        ModuleRuleSpec(
+            name="qk_norm_tp_grad_sum",
+            selector=ModuleSelector(module_type="Qwen3Attention"),
+            action=ParameterGradSumAction(
+                parameter_paths=("q_norm.weight", "k_norm.weight"),
+            ),
+            expect="one_or_more",
+        ),
+    ),
+)
+```
+
+Do NOT declare parameters whose gradients are already rank-identical under
+plain TP (`tensor_parallel.sequence_parallel=false`):
+
+- block-boundary layer norms (`input_layernorm`, `post_attention_layernorm`)
+  and the final norm: the input-side gradients of col-parallel projections are
+  redistributed replicated by DTensor, so every rank computes the full norm
+  gradient;
+- embeddings and LM heads that are not TP-covered: their gradients are also
+  rank-identical, including tied embeddings (the LM-head contribution is full
+  on every rank).
+
+SUMming an already-full gradient over `T` TP ranks scales it by `T`
+(measured exactly 2.0 at TP=2 for decoder layer norms). Never declare these.
+
+Sequence parallelism is a different case: layer norms with `"sequence"`
+placements consume sequence-sharded activations and DO belong in
+`parameter_grad_sums` (see the sequence-parallel skill's "Replicated
+Parameters On Sequence Shards"). The negative list above applies to plain TP
+only.
+
+Verification:
+
+- run one backward on identical inputs on all TP ranks and compare the
+  candidate parameter's gradient across TP peers (same data-parallel shard);
+- divergent values -> declare it in `parameter_grad_sums`;
+- identical values -> do not declare it;
+- after declaring, re-check that SUMmed gradients are TP-peer-identical and
+  that untouched replicated parameters keep the same magnitude (their l1 norm
+  must not change).
+
 ## Mesh Rules
 
 `parallel.mesh.tensor` is the TP size. In this repo, TP is applied before FSDP2
@@ -235,6 +314,11 @@ Common failure signals:
 - wrong `"col"` versus `"row"` placement;
 - sharded router input that expected full hidden states;
 - output projection missing the row-parallel reduction;
+- a replicated per-head norm (e.g. `q_norm` / `k_norm`) missing from
+  `parameter_grad_sums` (silent per-rank divergence after the first optimizer
+  step);
+- a layer norm, final norm, embedding, or LM head wrongly declared in
+  `parameter_grad_sums` (gradient scaled by the TP size);
 - tensor-group ranks reading different samples or different packed-batch layouts;
 - TP-on run using a different precision, dropout state, or packed batch layout.
 

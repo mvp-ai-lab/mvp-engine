@@ -7,7 +7,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-import torch
 from mvp_dataset.core import Assembler
 from mvp_dataset.core.resume import stable_fingerprint
 
@@ -194,7 +193,10 @@ class MLLMPackingAssembler(Assembler[MLLMSample, MLLMPack]):
                     made_progress = True
                 elif len(self.open_packs) < self.spec.open_pack_limit:
                     self._add_open_pack(
-                        _OpenPack(samples=[self.pending_samples[idx].sample], total_length=sample_length)
+                        _OpenPack(
+                            samples=[self.pending_samples[idx].sample],
+                            total_length=sample_length,
+                        )
                     )
                     assigned_indices.append(idx)
                     made_progress = True
@@ -286,44 +288,3 @@ class MLLMPackingAssembler(Assembler[MLLMSample, MLLMPack]):
         if not samples:
             raise RuntimeError("Cannot build an empty MLLM pack.")
         return MLLMPack(samples=list(samples))
-
-
-def build_packed_block_causal_mask(
-    pack_segment_ids: torch.Tensor,
-    *,
-    dtype: torch.dtype,
-) -> torch.Tensor:
-    """Build a 4D additive mask that isolates packed samples for eager/SDPA backends.
-
-    Args:
-        pack_segment_ids: 2D tensor whose equal nonzero ids mark tokens from the
-            same source sample inside a packed sequence.
-        dtype: Floating dtype for the additive attention mask.
-
-    Returns:
-        A mask of shape ``[batch, 1, seq, seq]`` with zero for allowed attention
-        positions and the minimum representable value for blocked positions.
-
-    Raises:
-        ValueError: If ``pack_segment_ids`` is not 2D.
-    """
-    if pack_segment_ids.ndim != 2:
-        raise ValueError(f"Expected 2D pack_segment_ids, got shape {tuple(pack_segment_ids.shape)}.")
-
-    batch_size, sequence_length = pack_segment_ids.shape
-    token_positions = torch.arange(sequence_length, device=pack_segment_ids.device)
-    causal_mask = token_positions.unsqueeze(0) <= token_positions.unsqueeze(1)
-
-    valid_tokens = pack_segment_ids.ne(0)
-    same_segment = pack_segment_ids.unsqueeze(-1) == pack_segment_ids.unsqueeze(-2)
-    allowed = valid_tokens.unsqueeze(-1) & valid_tokens.unsqueeze(-2) & same_segment & causal_mask.unsqueeze(0)
-
-    min_dtype = torch.finfo(dtype).min
-    attention_mask = torch.full(
-        (batch_size, 1, sequence_length, sequence_length),
-        min_dtype,
-        dtype=dtype,
-        device=pack_segment_ids.device,
-    )
-    attention_mask.masked_fill_(allowed.unsqueeze(1), 0)
-    return attention_mask

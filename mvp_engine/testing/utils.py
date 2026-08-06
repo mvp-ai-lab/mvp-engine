@@ -112,7 +112,7 @@ def load_smoke_test_config(
     assert config_path.exists(), f"Config file does not exist: {config_path}"
 
     override = {
-        "project": {"dir": str(output_dir)},
+        "project": {"root": str(output_dir)},
         "runtime": {"run_id": run_id},
         "log": {"interval": 1, "backends": ["terminal", "file"]},
         "checkpoint": {"interval": 1, "keep_n": 1, "hf_enable": False},

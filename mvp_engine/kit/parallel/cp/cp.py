@@ -62,7 +62,7 @@ class CPKit:
             return result
 
         for spec in specs:
-            value = result.get(spec.key)
+            value = self._get_batch_value(result, spec.key)
             if not isinstance(value, torch.Tensor):
                 continue
             if not -value.ndim <= spec.dim < value.ndim:
@@ -85,7 +85,7 @@ class CPKit:
 
             pad = [0, 0] * value.ndim
             pad[2 * (value.ndim - sequence_dim - 1) + 1] = pad_len
-            result[spec.key] = F.pad(value, tuple(pad), value=spec.pad_value)
+            self._set_batch_value(result, spec.key, F.pad(value, tuple(pad), value=spec.pad_value))
 
         return result
 
@@ -107,7 +107,7 @@ class CPKit:
             )
 
         for spec in specs:
-            value = result.get(spec.key)
+            value = self._get_batch_value(result, spec.key)
             if not isinstance(value, torch.Tensor):
                 continue
             if not -value.ndim <= spec.dim < value.ndim:
@@ -126,17 +126,68 @@ class CPKit:
                 )
 
             indices = self.local_sequence_indices(seq_len, device=value.device)
-            result[spec.key] = value.index_select(sequence_dim, indices)
+            self._set_batch_value(result, spec.key, value.index_select(sequence_dim, indices))
 
         shift_labels = result.get("shift_labels")
-        if isinstance(shift_labels, torch.Tensor):
-            result["effective_tokens"] = int(shift_labels.ne(-100).sum().item())
-
-        pack_segment_ids = result.get("pack_segment_ids")
-        if isinstance(pack_segment_ids, torch.Tensor):
-            result["total_tokens"] = int(pack_segment_ids.ne(0).sum().item())
+        metadata = result.get("metadata")
+        if isinstance(metadata, Mapping):
+            metadata = dict(metadata)
+            if isinstance(shift_labels, torch.Tensor):
+                ignore_index = int(metadata["ignore_index"])
+                metadata["loss_token_count"] = int(shift_labels.ne(ignore_index).sum().item())
+            attention_segment_ids = metadata.get("attention_segment_ids")
+            if isinstance(attention_segment_ids, torch.Tensor):
+                metadata["input_token_count"] = int(attention_segment_ids.ne(0).sum().item())
+            source_input_token_counts = metadata.get("source_input_token_counts")
+            token_source_ids = metadata.get("token_source_ids")
+            if isinstance(source_input_token_counts, torch.Tensor) and isinstance(token_source_ids, torch.Tensor):
+                input_ids = result.get("input_ids")
+                if not isinstance(input_ids, torch.Tensor) or token_source_ids.shape != input_ids.shape:
+                    raise ValueError(
+                        "metadata.token_source_ids must be sliced with input_ids before refreshing source counts."
+                    )
+                valid_source_ids = token_source_ids[token_source_ids.ge(0)]
+                metadata["source_input_token_counts"] = torch.bincount(
+                    valid_source_ids,
+                    minlength=int(source_input_token_counts.numel()),
+                )
+            source_loss_token_counts = metadata.get("source_loss_token_counts")
+            loss_token_source_ids = metadata.get("loss_token_source_ids")
+            if isinstance(source_loss_token_counts, torch.Tensor) and isinstance(loss_token_source_ids, torch.Tensor):
+                if not isinstance(shift_labels, torch.Tensor) or loss_token_source_ids.shape != shift_labels.shape:
+                    raise ValueError(
+                        "metadata.loss_token_source_ids must be sliced with shift_labels before refreshing source counts."
+                    )
+                valid_loss_source_ids = loss_token_source_ids[loss_token_source_ids.ge(0)]
+                metadata["source_loss_token_counts"] = torch.bincount(
+                    valid_loss_source_ids,
+                    minlength=int(source_loss_token_counts.numel()),
+                )
+            result["metadata"] = metadata
 
         return result
+
+    @staticmethod
+    def _get_batch_value(batch: Mapping[str, Any], key: str) -> Any:
+        """Read a flat or dot-separated batch key."""
+        value: Any = batch
+        for part in key.split("."):
+            if not isinstance(value, Mapping):
+                return None
+            value = value.get(part)
+        return value
+
+    @staticmethod
+    def _set_batch_value(batch: dict[str, Any], key: str, value: Any) -> None:
+        """Write a flat or dot-separated batch key using shallow mapping copies."""
+        parts = key.split(".")
+        target = batch
+        for part in parts[:-1]:
+            child = target.get(part)
+            child = dict(child) if isinstance(child, Mapping) else {}
+            target[part] = child
+            target = child
+        target[parts[-1]] = value
 
     def gather_sequence(self, value: torch.Tensor, *, sequence_dim: int = 0) -> torch.Tensor:
         """Gather equal-sized context-local sequence chunks into global sequence order."""

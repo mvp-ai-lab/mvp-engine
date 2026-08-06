@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import torch
 import torch.distributed as dist
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 SampleCounter = Callable[[object], int]
 """Map one consumed dataset item to the number of training samples it represents."""

@@ -97,7 +97,7 @@ The standard collator:
 - pads `input_ids` with tokenizer pad id;
 - pads `attention_mask` with `0`;
 - pads `labels` with ignore index;
-- pads `pack_segment_ids` with inactive `0`;
+- pads `metadata.attention_segment_ids` with inactive `0`;
 - creates source/sample/token counters;
 - delegates media collation to `MLLMMediaHandler.collate`.
 

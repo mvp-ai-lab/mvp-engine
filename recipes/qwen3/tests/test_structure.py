@@ -26,8 +26,6 @@ EXPECTED_FILES = [
     "engine/qwen3_engine.py",
     "model/__init__.py",
     "model/qwen3.py",
-    "model/packing/__init__.py",
-    "model/packing/prepare.py",
     "utils/__init__.py",
     "utils/misc.py",
 ]

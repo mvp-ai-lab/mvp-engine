@@ -7,7 +7,7 @@ from mvp_engine.distributed.utils import (
     configure_distributed_socket_ifnames,
     get_local_rank,
 )
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 from mvp_engine.utils.misc import get_device
 
 

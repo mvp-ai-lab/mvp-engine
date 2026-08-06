@@ -12,12 +12,16 @@ from .tokenization import LLMTokenizationHandler
 
 @dataclass(frozen=True, slots=True)
 class LLMSourceSpec:
-    """Source dataset settings for a text-only LM data pipeline."""
+    """Source dataset settings for a text-only LM data pipeline.
+
+    ``shuffle_mode`` is source-specific and validated by ``mvp_dataset``.
+    """
 
     dataset_path: str
     dataset_source: str = "lance"
     seed: int = 42
     resample: bool = True
+    shuffle_mode: str = "chunk"
 
     def __post_init__(self) -> None:
         """Validate source options."""
@@ -39,8 +43,7 @@ class LLMPackingSpec:
 
     max_seq_len: int
     tail_policy: Literal["drop", "pad"] = "drop"
-    isolate_attention: bool = False
-    isolate_position_ids: bool = False
+    isolate_samples: bool = False
     assembler_cls: type[Any] | None = None
 
     def __post_init__(self) -> None:

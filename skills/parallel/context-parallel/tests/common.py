@@ -16,19 +16,28 @@ import ast
 import hashlib
 import importlib.util
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 TOKEN_SEQUENCE_FIELDS = {
     "input_ids",
     "attention_mask",
     "labels",
     "shift_labels",
-    "pack_segment_ids",
+    "attention_segment_ids",
     "position_ids",
 }
 
-MODEL_FAMILY_FIELD_MARKERS = ("pixel", "image", "video", "audio", "vision", "visual", "media", "retrieval")
+MODEL_FAMILY_FIELD_MARKERS = (
+    "pixel",
+    "image",
+    "video",
+    "audio",
+    "vision",
+    "visual",
+    "media",
+    "retrieval",
+)
 CP_HELPER_NAMES = {
     "gather_sequence",
     "gather_seq_scatter_hidden",
@@ -327,8 +336,8 @@ def _find_recipe_config(source: Path) -> Path | None:
 
 def instrument_cp_parameter_grad_sum(engine):
     """Instrument plan-owned CP/TP parameter-grad SUM once on one engine instance."""
-    import mvp_engine.distributed.accumulation as accumulation
     import mvp_engine.distributed.grad.sum as grad_sum
+    from mvp_engine.distributed import accumulation
 
     plan = getattr(engine, "parallel_plan", None)
     assert plan is not None, "Engine must expose parallel_plan for CP gradient SUM instrumentation."
@@ -339,9 +348,9 @@ def instrument_cp_parameter_grad_sum(engine):
     )
 
     if not hasattr(engine, "_cp_smoke_grad_sum_calls"):
-        setattr(engine, "_cp_smoke_grad_sum_calls", 0)
+        engine._cp_smoke_grad_sum_calls = 0
     if not hasattr(engine, "_cp_smoke_grad_sum_stats"):
-        setattr(engine, "_cp_smoke_grad_sum_stats", [])
+        engine._cp_smoke_grad_sum_stats = []
     if getattr(grad_sum.reduce_cp_tp_parameter_grads, "_cp_smoke_grad_sum_wrapped", False):
         return grad_sum.reduce_cp_tp_parameter_grads
 

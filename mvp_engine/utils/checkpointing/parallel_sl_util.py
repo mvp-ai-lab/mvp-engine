@@ -19,12 +19,90 @@ from torch.distributed.checkpoint.state_dict import (
 )
 
 from mvp_engine.distributed.core.plan import ParallelPlan
-from mvp_engine.distributed.utils import get_rank, is_main_process
+from mvp_engine.distributed.utils import broadcast_from_main, get_rank, is_main_process
+from mvp_engine.observability import simple_info
 from mvp_engine.optim import GradientScaler
-from mvp_engine.utils.log import simple_info
 
 OPTIM_STATE_KEY = "state"
 HF_MODEL_DIRNAME = "hf_model"
+LATEST_RUN_POINTER = "latest"
+
+
+def write_latest_run_pointer(project_dir: str | Path, run_id: str) -> None:
+    """Atomically write ``{project_dir}/latest`` with a one-line relative ``run_id``.
+
+    The pointer is a plain text file (not a symlink) so local FS and object
+    stores can share the same protocol.
+    """
+    run_id = run_id.strip()
+    if not run_id:
+        raise ValueError("Cannot write empty run_id to the latest pointer.")
+    root = Path(project_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / LATEST_RUN_POINTER
+    tmp = root / f".{LATEST_RUN_POINTER}.tmp"
+    tmp.write_text(f"{run_id}\n", encoding="utf-8")
+    tmp.replace(target)
+
+
+def resolve_auto_resume_checkpoint(project_dir: str | Path, loop_policy: str) -> Path | None:
+    """Resolve ``resume: auto`` under an experiment directory.
+
+    Reads ``{project_dir}/latest`` for the latest run id, then returns the
+    highest ``{loop_policy}_N`` directory under that run's ``checkpoints/``.
+    Returns ``None`` when the pointer or any matching checkpoint is missing.
+    """
+    root = Path(project_dir)
+    latest_file = root / LATEST_RUN_POINTER
+    if not latest_file.is_file():
+        return None
+    run_id = latest_file.read_text(encoding="utf-8").strip()
+    if not run_id:
+        return None
+    checkpoints_dir = root / run_id / "checkpoints"
+    if not checkpoints_dir.is_dir():
+        return None
+    prefix = f"{loop_policy}_"
+    candidates: list[tuple[int, Path]] = []
+    for path in checkpoints_dir.iterdir():
+        if not path.is_dir() or not path.name.startswith(prefix):
+            continue
+        step_text = path.name.removeprefix(prefix)
+        if step_text.isdigit():
+            candidates.append((int(step_text), path))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def resolve_resume_path(
+    resume: str | None,
+    *,
+    project_dir: str | Path,
+    loop_policy: str,
+) -> str | None:
+    """Resolve ``config.resume`` to a concrete checkpoint path on all ranks.
+
+    - ``None``: do not resume
+    - ``\"auto\"``: follow ``{project_dir}/latest`` then the max-step checkpoint;
+      missing pointer/ckpt returns ``None`` (start fresh)
+    - any other string: use as an explicit checkpoint path
+    """
+    if resume is None:
+        return None
+    if resume != "auto":
+        return str(resume)
+
+    local_path = ""
+    if is_main_process():
+        checkpoint = resolve_auto_resume_checkpoint(project_dir, loop_policy)
+        if checkpoint is None:
+            simple_info(f"Resume auto found no checkpoint under {project_dir}; starting from scratch.")
+        else:
+            local_path = str(checkpoint)
+            simple_info(f"Resume auto selected checkpoint {local_path}.")
+    resolved = broadcast_from_main(local_path)
+    return resolved or None
 
 
 def _get_base_model(model: nn.Module) -> nn.Module:

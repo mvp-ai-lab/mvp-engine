@@ -26,6 +26,8 @@ dependencies = [
     "rich",
     "safetensors",
     "pydantic>=2.0",
+    "fsspec>=2024.2.0",
+    "s3fs>=2024.2.0",
     "torch==2.8.0",
     "torchvision==0.23.0",
 ]
@@ -36,6 +38,10 @@ gpu = [
 ]
 npu = [
     "torch_npu",
+]
+storage = [
+    "fsspec>=2024.2.0",
+    "s3fs>=2024.2.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -59,7 +59,7 @@ PARITY_EVIDENCE_INJECTOR = None
 PARITY_CORE_EVIDENCE_EXTRACTOR = None
 PARITY_GRADIENT_NORM_OBSERVER_INSTALLER = None
 # The collector returns non-empty recipe/model-family evidence; canonical
-# observers add effective_tokens, loss, and gradient_norm.
+# observers add loss_token_count, loss, and gradient_norm.
 PARITY_EVIDENCE_COLLECTOR = None
 PARITY_SEMANTIC_CHECKS: tuple[str, ...] = ()
 # The comparator consumes every rank in the cp_off/cp_on tuples, rejects a

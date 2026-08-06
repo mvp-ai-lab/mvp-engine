@@ -7,26 +7,41 @@ This skill works with two input classes: repo-native run artifacts and optional 
 For a normal run, the most reliable files live under:
 
 ```text
-outputs/<run_id>/
-├── config_<run_id>.yaml
-├── log_<run_id>.log
-└── checkpoints/
-    ├── iter_<step>/
-    └── ...
+{project.root}/{project.name}/                # experiment root (name = experiment id)
+├── {run_id}/                                 # single launch
+│   ├── config_{run_id}.yaml
+│   ├── log_{run_id}.log
+│   └── checkpoints/
+│       ├── iter_{step}/
+│       └── ...
+└── latest                                    # pointer file: one-line relative run_id
 ```
+
+Path formulas:
+
+```text
+project_dir = project.root / project.name  # Engine.project_dir
+run_id      = configured value, or {YYYYMMDDHHMMSS}_{4hex}
+run_dir     = project_dir / run_id         # Engine.run_dir / runtime.output_dir
+```
+
+`latest` is a plain text file (not a symlink) so local FS and S3 can share the same protocol.
+It is updated after a successful checkpoint commit and points at the latest **run**.
+`resume: auto` follows `latest`, then picks the max-step directory under that run's `checkpoints/`.
 
 These come from:
 
-- `mvp_engine/engine/engine.py`
-- `mvp_engine/utils/log/backend/file.py`
+- `mvp_engine/engine/engine.py` (`prepare_runtime_info`, `save`, `resolve_resume_path`)
+- `mvp_engine/observability/backend/file.py`
 
 ## Input classes
 
 Standard inputs:
 
-- `config_<run_id>.yaml`
-- `log_<run_id>.log`
+- `config_{run_id}.yaml` (or discover under a run dir)
+- `log_{run_id}.log`
 - `checkpoints/`
+- optional experiment-level `latest`
 
 Optional external eval inputs:
 
@@ -41,8 +56,15 @@ Optional external eval inputs:
 Find repo-native artifacts:
 
 ```bash
-rg --files outputs -g 'config_*.yaml' -g 'log_*.log'
-find outputs -path '*/checkpoints/*' -maxdepth 3 -type d
+rg --files outputs -g 'config_*.yaml' -g 'log_*.log' -g 'latest'
+find outputs -path '*/checkpoints/*' -type d
+```
+
+Open the latest run for an experiment:
+
+```bash
+EXP=outputs/<project.name>
+cd "$EXP/$(tr -d '[:space:]' < "$EXP/latest")"
 ```
 
 Find external eval artifacts near a run:
@@ -60,13 +82,13 @@ Summarize one run deterministically:
 
 ```bash
 python3 skills/experiment/experiment-analysis/scripts/summarize_run.py \
-  --run-dir outputs/<run_id> \
-  --output outputs/<run_id>/run_summary.json
+  --run-dir outputs/<project.name>/<run_id> \
+  --output outputs/<project.name>/<run_id>/run_summary.json
 ```
 
 ## What the log file can support
 
-`log_<run_id>.log` can usually support:
+`log_{run_id}.log` can usually support:
 
 - latest logged metrics
 - best observed min and max values

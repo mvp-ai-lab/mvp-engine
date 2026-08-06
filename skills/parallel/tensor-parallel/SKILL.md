@@ -111,6 +111,13 @@ Rules:
 - `"col"` / `"row"` placements require `nn.Linear`;
 - `"sequence"` placements are sequence-parallel only (see sequence-parallel skill);
 - plan values are `"col"`, `"row"`, or `"sequence"` only.
+- declare `TPPlanSpec.parameter_grad_sums` with `ParameterGradSumAction` for
+  replicated parameters whose gradients are partial per TP rank (per-head norms
+  such as Qwen3 `q_norm` / `k_norm` consuming column-sharded Q/K slices);
+  read `references/tp_rules.md` "Parameter Gradient SUMs Under TP" for the
+  do/don't list — block-boundary layer norms, final norms, embeddings, and
+  LM heads are rank-identical and must NOT be declared (SUM would scale them
+  by the TP size).
 
 Read `references/tp_rules.md` for attention, MLP, VLM, MoE, and metadata notes.
 Treat code under `mvp_engine/distributed/tp/` as source of truth if anything
@@ -201,6 +208,9 @@ Review the modified recipe without running tests:
   `TPPlan`;
 - selectors resolve to the intended modules; placement names are direct children;
 - plan styles are valid and match expansion/merge semantics;
+- replicated parameters with rank-partial gradients (per-head Q/K norms) are
+  declared in `parameter_grad_sums`; rank-identical parameters (layer norms,
+  final norm, embeddings, LM head) are not declared;
 - postprocess callables, if present, are idempotent and mutate only local
   runtime metadata;
 - FSDP wrap / prefetch plans share the same provider when used together;

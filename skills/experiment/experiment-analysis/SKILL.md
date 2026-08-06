@@ -21,7 +21,7 @@ Produce one evidence-grounded Markdown report that helps decide what to do next:
 
 Identify these before writing:
 
-- one or more `outputs/<run_id>/` directories;
+- one or more `outputs/<project.name>/<run_id>/` directories;
 - `config_<run_id>.yaml`, `log_<run_id>.log`, and `checkpoints/` when present;
 - optional `results*.json`, `metrics*.json`, `samples*.jsonl`,
   `predictions*.jsonl`, or `predictions*.csv`;
@@ -51,7 +51,7 @@ Run the bundled helper for each run directory:
 
 ```bash
 python3 skills/experiment/experiment-analysis/scripts/summarize_run.py \
-  --run-dir outputs/<run_id>
+  --run-dir outputs/<project.name>/<run_id>
 ```
 
 Use the helper output as notes. Read raw logs directly when warnings, errors,

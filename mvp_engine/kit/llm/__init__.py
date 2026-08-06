@@ -23,9 +23,16 @@ if TYPE_CHECKING:
         ModelInputs,
         QwenChatSchemaHandler,
         QwenChatTokenizationHandler,
-        build_packed_block_causal_mask,
     )
     from .model import LLMModelKit
+    from .model_inputs import prepare_packed_text_model_inputs
+    from .packed_attention import (
+        build_packed_block_causal_mask,
+        build_packed_fa2_varlen_kwargs,
+        prepare_packed_attention_inputs,
+        validate_packed_attention_segment_ids,
+    )
+    from .token_mix import TokenMixHook
     from .utils import LLMStepEstimateResult, LLMStepEstimationKit
 
 __all__ = [
@@ -51,7 +58,12 @@ __all__ = [
     "ModelInputs",
     "QwenChatSchemaHandler",
     "QwenChatTokenizationHandler",
+    "TokenMixHook",
     "build_packed_block_causal_mask",
+    "build_packed_fa2_varlen_kwargs",
+    "prepare_packed_attention_inputs",
+    "prepare_packed_text_model_inputs",
+    "validate_packed_attention_segment_ids",
 ]
 
 _EXPORT_MODULES = {
@@ -76,8 +88,13 @@ _EXPORT_MODULES = {
     "ModelInputs": ".data",
     "QwenChatSchemaHandler": ".data",
     "QwenChatTokenizationHandler": ".data",
-    "build_packed_block_causal_mask": ".data",
+    "TokenMixHook": ".token_mix",
+    "build_packed_block_causal_mask": ".packed_attention",
+    "build_packed_fa2_varlen_kwargs": ".packed_attention",
     "LLMModelKit": ".model",
+    "prepare_packed_attention_inputs": ".packed_attention",
+    "prepare_packed_text_model_inputs": ".model_inputs",
+    "validate_packed_attention_segment_ids": ".packed_attention",
 }
 
 

@@ -3,10 +3,9 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .prepare import build_packed_fa2_varlen_kwargs, prepare_packed_model_inputs
+    from .prepare import prepare_packed_model_inputs
 
 __all__ = [
-    "build_packed_fa2_varlen_kwargs",
     "prepare_packed_model_inputs",
 ]
 

@@ -62,9 +62,9 @@ mesh identity after `prepare_model`).
 Prefer:
 
 ```python
-from mvp_engine.kit.loss import apply_chunked_token_loss_patch
+from mvp_engine.kit.loss import patch_chunked_token_loss
 
-model = apply_chunked_token_loss_patch(model)
+model = model_kit.apply_model_patches(model, [patch_chunked_token_loss])
 ```
 
 Use recipe-local loss code only when the model is not compatible with the
@@ -82,12 +82,12 @@ On **every** micro-batch in `loss_step`:
 - require `ctx.outputs["loss"]` as an unreduced per-token real float tensor with
   grad;
 - `loss_sum = outputs["loss"].to(dtype=torch.float32).sum()`;
-- read `effective_tokens` and `total_tokens` from the batch;
-- optionally `guard_loss(loss_sum, effective_tokens, step=...)`; on skip, apply
-  the engine policy (zero the loss sum and accumulate with `effective_tokens=1`;
+- read `loss_token_count` and `input_token_count` from `batch["metadata"]`;
+- optionally `guard_loss(loss_sum, loss_token_count, step=...)`; on skip, apply
+  the engine policy (zero the loss sum and accumulate with `loss_token_count=1`;
   see `references/loss_accounting.md`);
-- `ctx.loss = accumulate_microbatch(loss_sum=..., effective_tokens=...,
-  total_tokens=...)` — the kit returns the **direct** unnormalized loss sum
+- `ctx.loss = accumulate_microbatch(loss_sum=..., loss_token_count=...,
+  input_token_count=...)` — the kit returns the **direct** unnormalized loss sum
   (no `backward_divisor`, no provisional division).
 
 Base `backward_step` then runs `ctx.loss.backward()`. Do not gate accumulation
@@ -107,7 +107,7 @@ self.token_loss_kit.rescale_grads(self.model.parameters(), stats)
 ```
 
 `rescale_grads` multiplies every non-None gradient by
-`1 / stats.global_effective_tokens` once. Then clip, step optimizer/scheduler,
+`1 / stats.global_loss_token_count` once. Then clip, step optimizer/scheduler,
 log reduced stats, and call `reset()`.
 
 ## Validation
@@ -117,7 +117,7 @@ log reduced stats, and call `reset()`.
 - model returns unreduced per-token loss when labels are present;
 - pre-shifted `shift_labels` may be passed when the recipe must handle packed
   sequence boundaries before local slicing;
-- `effective_tokens` matches shifted supervised labels after masking and
+- `metadata.loss_token_count` matches shifted supervised labels after masking and
   packing;
 - plan uses gradient reduction `"sum"` on the kit mesh;
 - `reduce_window()` happens once per synchronized optimizer step;
@@ -125,7 +125,7 @@ log reduced stats, and call `reset()`.
   step (and after any AMP unscale if a recipe-owned scaler is present);
 - logs use `TokenLossStats.global_*` values;
 - skipped-loss policy (when using `LLMEngine`) zeros the loss sum and keeps a
-  unit effective-token count for that micro-batch.
+  unit loss-token count for that micro-batch.
 
 ### Hard Validation
 
@@ -141,7 +141,7 @@ token counts or ranks is part of the task.
 
 ## Output
 
-- State whether the model used `apply_chunked_token_loss_patch` or a fallback.
+- State whether the model used `patch_chunked_token_loss` or a fallback.
 - State where token counts are produced, accumulated, reduced, and logged.
 - Report validation and any distributed-runtime gap.
 

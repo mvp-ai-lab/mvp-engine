@@ -8,8 +8,9 @@ standard MLLM data kit.
 Primary files:
 
 - `mvp_engine/kit/mllm/data/spec.py`: `MLLMPackingSpec`;
-- `mvp_engine/kit/mllm/data/packing.py`: `MLLMPackingAssembler` and
-  `build_packed_block_causal_mask`;
+- `mvp_engine/kit/mllm/data/packing.py`: `MLLMPackingAssembler`;
+- `mvp_engine/kit/llm/packed_attention.py`: generic block-causal mask and
+  FlashAttention varlen preparation;
 - `mvp_engine/kit/mllm/data/sample.py`: `MLLMPack.to_model_inputs`;
 - `mvp_engine/kit/mllm/data/media.py`: packed media merge and batch collation hooks;
 - `mvp_engine/kit/mllm/utils/step_estimation.py`: packed total-step estimation.
@@ -18,7 +19,7 @@ Recipe examples:
 
 - `recipes/qwen3_vl/engine/qwen3_vl_engine.py`;
 - `recipes/openbee/engine/openbee_engine.py`;
-- recipe-local `model/packing/` modules for packed attention and position logic.
+- recipe-local `model/packing/` modules for model-specific position logic.
 
 ## Packer Rules
 
@@ -41,8 +42,8 @@ For custom algorithms, implement an assembler with the same mvp-dataset
 - call `sample.load_media()` after refs have been resolved;
 - skip samples marked empty by tokenization or media loading;
 - concatenate `input_ids`, `attention_mask`, and `labels`;
-- create `pack_segment_ids` with segment ids starting at `1`;
-- record `source_sample_num`;
+- create `metadata.attention_segment_ids` with segment ids starting at `1`;
+- record `metadata.sample_count`;
 - merge media fields in source-sample order.
 
 ## Collator Rules
@@ -50,7 +51,7 @@ For custom algorithms, implement an assembler with the same mvp-dataset
 The collator should:
 
 - pad token fields normally;
-- pad `pack_segment_ids` with inactive `0`;
+- pad `metadata.attention_segment_ids` with inactive `0`;
 - reject or guard invalid text-only backend cases explicitly;
 - keep dummy media payload labels ignored and segment-isolated;
 - keep media tensor order aligned with placeholders.
@@ -79,9 +80,9 @@ Check that:
 Packing changes the consumption unit:
 
 - step estimation counts packed outputs, not raw rows;
-- source-sample counts come from `source_sample_num`;
+- source-sample counts come from `metadata.sample_count`;
 - token counts should use actual packed tokens after padding/masking;
-- effective tokens should come from supervised labels after shifting when
+- loss tokens should come from supervised labels after shifting when
   applicable;
 - late media failures preserve packed-output accounting consistency.
 

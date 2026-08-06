@@ -31,14 +31,14 @@ def test_engine_structure(engine_class: type) -> None:
     combined = "\n".join(source_by_method.values())
 
     assert "token_loss_kit" in combined, "Engine must own a TokenNormedLossKit instance."
-    assert "apply_chunked_token_loss_patch" in prepare_source or 'reduction="none"' in prepare_source, (
+    assert "patch_chunked_token_loss" in prepare_source or 'reduction="none"' in prepare_source, (
         "Model must return unreduced per-token loss."
     )
     assert ".sum()" in loss_source and "accumulate_microbatch" in loss_source, (
         "loss_step must sum unreduced loss and call TokenNormedLossKit.accumulate_microbatch(...)."
     )
-    assert "effective_tokens" in loss_source and "total_tokens" in loss_source, (
-        "loss_step must pass total/effective token counts."
+    assert "loss_token_count" in loss_source and "input_token_count" in loss_source, (
+        "loss_step must pass input/loss token counts."
     )
     assert "backward_divisor" not in loss_source and "backward_divisor" not in optimizer_source, (
         "Token SUM path must not use backward_divisor / provisional loss division."
@@ -49,7 +49,7 @@ def test_engine_structure(engine_class: type) -> None:
     assert "clip_grad" in optimizer_source or "super().optimizer_step" in optimizer_source, (
         "Gradient clipping must remain after token rescale (inline or via base optimizer_step)."
     )
-    assert "tokens/effective" in post_source and "perf/toks_per_sec" in post_source, (
+    assert "tokens/loss" in post_source and "perf/toks_per_sec" in post_source, (
         "train_post_step must log token metrics from global reduced values."
     )
 
@@ -72,12 +72,12 @@ def assert_train_post_step_end(engine, ctx) -> None:
     logs = outputs.get("logs")
     assert isinstance(logs, dict), "MicrobatchContext outputs must contain logs."
 
-    for key in ("train/loss", "tokens/total", "tokens/effective", "perf/toks_per_sec"):
+    for key in ("train/loss", "tokens/input", "tokens/loss", "perf/toks_per_sec"):
         assert key in logs, f"Token-normalized training must log {key}."
         assert isinstance(logs[key], int | float), f"{key} must be numeric."
         assert math.isfinite(float(logs[key])), f"{key} must be finite."
 
-    assert int(logs["tokens/effective"]) > 0, "tokens/effective must be positive for a completed optimizer step."
+    assert int(logs["tokens/loss"]) > 0, "tokens/loss must be positive for a completed optimizer step."
 
 
 def _assert_order(source: str, before: str, after: str) -> None:

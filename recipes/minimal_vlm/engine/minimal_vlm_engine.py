@@ -7,11 +7,11 @@ from typing import Any
 
 import torch
 from mvp_dataset import TorchLoader
-from transformers import get_scheduler
 
 from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
-from mvp_engine.utils.log import logger
+from mvp_engine.kit import OptimKit
+from mvp_engine.observability import logger
 
 from ..configs.schema import MinimalVLMConfig
 from ..dataset.collator import MinimalVLMCollator
@@ -30,6 +30,11 @@ class MinimalVLMEngine(Engine):
     config: MinimalVLMConfig
 
     processor: Any | None = None
+
+    def __init__(self, config: MinimalVLMConfig):
+        """Initialize recipe-local reusable kits."""
+        super().__init__(config)
+        self.optim_kit = OptimKit()
 
     def prepare_dataloader(self, workflow: str = "train"):
         """Build the train-only dataloader over preprocessed multimodal samples.
@@ -93,12 +98,10 @@ class MinimalVLMEngine(Engine):
         Returns:
             The optimizer used by this recipe.
         """
-        trainable_parameters = [parameter for parameter in self.model.parameters() if parameter.requires_grad]
-        if not trainable_parameters:
-            raise ValueError("No trainable parameters found for the minimal VLM recipe.")
-
-        return torch.optim.AdamW(
-            trainable_parameters,
+        parameter_groups = self.optim_kit.build_parameter_groups(self.model, policy="all")
+        return self.optim_kit.build_optimizer(
+            parameter_groups,
+            optimizer="AdamW",
             lr=float(self.config.optim.lr),
             weight_decay=float(self.config.optim.weight_decay),
         )
@@ -113,9 +116,9 @@ class MinimalVLMEngine(Engine):
             The warmup-plus-cosine scheduler for the current optimizer.
         """
         warmup_steps = math.ceil(self.total_steps * float(self.config.optim.warmup_ratio))
-        return get_scheduler(
-            name="cosine",
+        return self.optim_kit.build_lr_scheduler(
             optimizer=self.optimizer,
+            lr_scheduler="cosine",
             num_warmup_steps=warmup_steps,
             num_training_steps=self.total_steps,
         )
@@ -139,7 +142,6 @@ class MinimalVLMEngine(Engine):
             ctx: Current training step context.
         """
         data: ModelInputs = ctx.data
-        ctx.sample_count = int(data["input_ids"].shape[0])
         with torch.autocast(
             device_type=self.device_type,
             dtype=self.dtype,

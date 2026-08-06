@@ -155,7 +155,7 @@ Dataset.from_source
 -> MLLMModelInputGuard
 ```
 
-The collator then pads token fields, pads `pack_segment_ids` with `0`, creates
+The collator then pads token fields, pads `metadata.attention_segment_ids` with `0`, creates
 segment-safe `shift_labels`, creates token counters, and delegates media fields
 to `MLLMMediaHandler.collate(...)`.
 
@@ -174,7 +174,7 @@ to `MLLMMediaHandler.collate(...)`.
 
 ### 5. Keep Model-Specific Packed Preparation In The Recipe
 
-Generic DataKit packing produces `pack_segment_ids`, `source_sample_num`, token
+Generic DataKit packing produces nested `metadata.attention_segment_ids`, `metadata.sample_count`, token
 fields, and merged media tensors. Recipe/model code should prepare backend
 attention masks, position ids, FlashAttention metadata, multimodal RoPE rules,
 and other model-forward details.
@@ -236,7 +236,7 @@ and other model-forward details.
 - schema handlers emit ordered `MLLMSegment(type, loss, value)` and `MLLMMediaSlot`;
 - media handlers own placeholder rendering, media IO, pack merge, and batch collation;
 - packed model inputs contain `input_ids`, `attention_mask`, `labels`,
-  `pack_segment_ids`, `source_sample_num`, and expected media tensors;
+  `metadata.attention_segment_ids`, `metadata.sample_count`, and expected media tensors;
 - model-specific attention masks, position ids, and FlashAttention metadata stay
   in recipe/model preparation code;
 - invalid rows, empty tokenization, unreadable media, and text-only batches have

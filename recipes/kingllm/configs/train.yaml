@@ -1,0 +1,133 @@
+dev_mode: false
+engine: KingllmEngine
+
+seed: 42
+deterministic: false
+
+project:
+  name: "kingllm"
+  # BindPath example for mirroring the local output root after training:
+  # root:
+  #   local: "./outputs"
+  #   remote: "s3://bucket/experiments"
+  #   sync_direction: "push"
+  #   sync_mode: "global_rank0"
+  root: "./outputs"
+
+log:
+  interval: 1
+  backends: ["terminal", "file"]
+  timer_window_size: 10
+
+parallel:
+  mesh:
+    replicate: 1
+    shard: -1
+    tensor: 1
+  data_parallel:
+    gradient_reduction: sum
+    reduce_dtype: float32
+    gradient_reduction_interval: window
+    prefetch: true
+    fsdp_backend_args:
+      reshard_after_forward: true
+      mp_policy:
+        param_dtype: bfloat16
+        reduce_dtype: float32
+        output_dtype: bfloat16
+      offload_policy: false
+    additional_args: {}
+
+data:
+  text_field: "data"
+  sources:
+    - name: "train"
+      # BindPath can materialize this source once per node.
+      path: "./data/mvp-engine-llm-pretrain-dev-data/meta.json"
+      shuffle_mode: "chunk"
+      resample: true
+      weight: 1
+      id_field: "id"
+      include_ids_file: null
+      exclude_ids_file: null
+  mix_strategy: "weighted_random"
+  packing_tail_policy: "drop"
+  packing_isolate_samples: false
+  max_seq_len: 8192
+  batch_size: 1
+  num_workers: 8
+
+model:
+  # BindPath example for materializing model weights once per node:
+  # pretrained_model_name_or_path:
+  #   remote: "s3://bucket/models/Qwen3-8B-Base"
+  #   local: "./models/Qwen3-8B-Base"
+  #   sync_direction: "pull"
+  #   sync_mode: "local_rank0"
+  pretrained_model_name_or_path: "Qwen/Qwen3-8B-Base"
+  attn_implementation: "flash_attention_2"
+  load_pretrained_model: false
+  gradient_checkpointing:
+    enabled: true
+    use_reentrant: false
+  freeze_llm: false
+  compile:
+    enabled: false
+    backend: "inductor"
+    mode: "default"
+
+optim:
+  optimizer: "AdamW"
+  parameter_group_policy: "weight_decay_except_bias_norm"
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_epsilon: 1.0e-8
+  lr: 3.0e-4
+  weight_decay: 0.1
+  global_batch_size: 256
+  gradient_accumulation_steps: -1
+  mixed_precision: "bf16"
+  lr_scheduler: "cosine_with_min_lr"
+  warmup_steps: null
+  warmup_ratio: 0.03
+  min_lr_rate: 0.1
+  clip_grad_norm: 1.0
+  loss_spike_skip_multiplier: null
+  loss_spike_skip_window_size: 8
+  loss_spike_skip_min_history: 3
+
+loop:
+  policy: "iter"
+  total_steps: 10000
+
+hooks:
+  trace:
+    enabled: false
+  storage_sync:
+    enabled: true
+    direction: both
+  gc:
+    enabled: true
+    steps: 1000
+  early_stop:
+    stop_steps: null
+  mfu:
+    enabled: true
+    interval_steps: 100
+    warmup_steps: 10
+  memory:
+    enabled: true
+    interval_steps: 20
+    include_reserved: false
+    reset_peak_on_start: true
+
+checkpoint:
+  interval: 5000
+  keep_n: 2
+  hf_enable: true
+  async_save: false
+  storage_root: null
+  hf_export_objects:
+    - model.config
+    - model.generation_config
+    - tokenizer

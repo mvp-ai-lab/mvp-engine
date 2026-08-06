@@ -2,10 +2,11 @@ dev_mode: false
 engine: Engine
 seed: 42
 deterministic: false
+resume: null
 
 project:
   name: "mvp-engine"
-  dir: "./outputs"
+  root: "./outputs"
 
 runtime:
   git_info: ""
@@ -19,10 +20,9 @@ runtime:
 log:
   interval: 20
   backends: ["terminal", "file"]
-  accumulation_size: null
   timer_window_size: 100
 
-observability:
+hooks:
   trace:
     enabled: false
     backend: nsys  # nsys | torch_gpu | msprof | torch_npu

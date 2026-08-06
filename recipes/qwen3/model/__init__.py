@@ -4,11 +4,16 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .parallel import Qwen3ParallelPlanProvider
-    from .qwen3 import calculate_model_flops, patch_qwen3_model_flops
+    from .qwen3 import (
+        calculate_model_flops,
+        calculate_qwen3_batch_flops,
+        patch_qwen3_model_flops,
+    )
 
 __all__ = [
     "Qwen3ParallelPlanProvider",
     "calculate_model_flops",
+    "calculate_qwen3_batch_flops",
     "patch_qwen3_model_flops",
 ]
 

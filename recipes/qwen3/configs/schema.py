@@ -4,7 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from mvp_engine.config.schema import BaseEngineConfig, BaseLoopConfig, BaseOptimConfig
+from mvp_engine.config.schema import BaseEngineConfig, BaseLoopConfig, LLMOptimConfig
+from mvp_engine.kit.runtime import MFUHookConfig, TraceHookConfig
 
 
 class Qwen3DataConfig(BaseModel):
@@ -15,24 +16,10 @@ class Qwen3DataConfig(BaseModel):
     train_path: str = ""
     text_field: str = "data"
     packing_tail_policy: Literal["drop", "pad"] = "drop"
-    packing_isolate_attention: bool = False
-    packing_isolate_position_ids: bool = False
+    packing_isolate_samples: bool = False
     max_seq_len: int = Field(8192, ge=1)
     batch_size: int = 1
     num_workers: int = Field(0, ge=0)
-
-    @field_validator("train_path", mode="before")
-    @classmethod
-    def validate_train_path(cls, value: str | None) -> str | None:
-        """Normalize the optional train dataset path."""
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise TypeError("`data.train_path` must be a string or null.")
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("`data.train_path` must not be empty.")
-        return normalized
 
     @field_validator("batch_size")
     @classmethod
@@ -74,37 +61,15 @@ class Qwen3ModelConfig(BaseModel):
     freeze_llm: bool = False
     compile: Qwen3CompileConfig = Field(default_factory=Qwen3CompileConfig)
 
-    @field_validator("pretrained_model_name_or_path", mode="before")
-    @classmethod
-    def validate_pretrained_model_name_or_path(cls, value: str) -> str:
-        """Normalize the model name or local checkpoint path."""
-        if not isinstance(value, str):
-            raise TypeError("`model.pretrained_model_name_or_path` must be a string.")
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("`model.pretrained_model_name_or_path` must not be empty.")
-        return normalized
 
-
-class Qwen3OptimConfig(BaseOptimConfig):
-    """Optimizer options extended with Qwen3 batch and loss-guard settings."""
+class Qwen3OptimConfig(LLMOptimConfig):
+    """Optimizer options extended with Qwen3 loss-guard settings."""
 
     model_config = ConfigDict(frozen=False)
 
-    optimizer: str = "AdamW"
-    gradient_accumulation_steps: int = 1
-    global_batch_size: int | None = Field(None, ge=1)
     loss_spike_skip_multiplier: float | None = Field(None, gt=0.0)
     loss_spike_skip_window_size: int = Field(8, ge=1)
     loss_spike_skip_min_history: int = Field(3, ge=1)
-
-    @field_validator("gradient_accumulation_steps")
-    @classmethod
-    def validate_gradient_accumulation_steps(cls, value: int) -> int:
-        """Allow a positive accumulation count or ``-1`` for inference."""
-        if value == 0 or value < -1:
-            raise ValueError("`optim.gradient_accumulation_steps` must be positive or exactly -1.")
-        return value
 
 
 class Qwen3LoopConfig(BaseLoopConfig):
@@ -123,60 +88,22 @@ class Qwen3LoopConfig(BaseLoopConfig):
         return value
 
 
+class Qwen3HooksConfig(BaseModel):
+    """Runtime hook options."""
+
+    model_config = ConfigDict(frozen=False, extra="forbid")
+
+    mfu: MFUHookConfig = Field(default_factory=MFUHookConfig)
+    trace: TraceHookConfig = Field(default_factory=TraceHookConfig)
+
+
 class Qwen3Config(BaseEngineConfig):
     """Top-level Qwen3 recipe config."""
 
-    model_config = ConfigDict(frozen=False, extra="allow")
+    model_config = ConfigDict(frozen=False, extra="forbid")
 
     data: Qwen3DataConfig = Field(default_factory=Qwen3DataConfig)
     model: Qwen3ModelConfig = Field(default_factory=Qwen3ModelConfig)
     optim: Qwen3OptimConfig = Field(default_factory=Qwen3OptimConfig)
     loop: Qwen3LoopConfig = Field(default_factory=Qwen3LoopConfig)
-
-    def resolve_batching_config(self, *, data_parallel_world_size: int) -> None:
-        """Resolve global batch size into micro batch size or accumulation steps."""
-        target_global_batch_size = self.optim.global_batch_size
-        accumulation_steps = int(self.optim.gradient_accumulation_steps)
-        micro_batch_size = int(self.data.batch_size)
-
-        if target_global_batch_size is None:
-            if accumulation_steps == -1:
-                raise ValueError("`optim.gradient_accumulation_steps=-1` requires `optim.global_batch_size`.")
-            if micro_batch_size == -1:
-                raise ValueError("`data.batch_size=-1` requires `optim.global_batch_size`.")
-            return
-
-        if micro_batch_size == -1 and accumulation_steps == -1:
-            raise ValueError(
-                "`optim.global_batch_size` cannot infer both `data.batch_size` and "
-                "`optim.gradient_accumulation_steps` at the same time."
-            )
-
-        if micro_batch_size == -1:
-            batch_size_divisor = int(data_parallel_world_size) * accumulation_steps
-            if batch_size_divisor <= 0 or target_global_batch_size % batch_size_divisor != 0:
-                raise ValueError(
-                    "`data.batch_size` cannot be inferred exactly: "
-                    "`optim.global_batch_size` must be divisible by "
-                    "`data_parallel_world_size * optim.gradient_accumulation_steps`."
-                )
-            self.data.batch_size = target_global_batch_size // batch_size_divisor
-            micro_batch_size = int(self.data.batch_size)
-        elif accumulation_steps == -1:
-            accumulation_divisor = int(data_parallel_world_size) * micro_batch_size
-            if accumulation_divisor <= 0 or target_global_batch_size % accumulation_divisor != 0:
-                raise ValueError(
-                    "`optim.gradient_accumulation_steps` cannot be inferred exactly: "
-                    "`optim.global_batch_size` must be divisible by "
-                    "`data_parallel_world_size * data.batch_size`."
-                )
-            self.optim.gradient_accumulation_steps = target_global_batch_size // accumulation_divisor
-            accumulation_steps = int(self.optim.gradient_accumulation_steps)
-
-        effective_global_batch_size = int(data_parallel_world_size) * micro_batch_size * accumulation_steps
-        if effective_global_batch_size != target_global_batch_size:
-            raise ValueError(
-                "`optim.global_batch_size` does not match the configured batching: "
-                f"expected {effective_global_batch_size} from "
-                "`data_parallel_world_size * data.batch_size * optim.gradient_accumulation_steps`."
-            )
+    hooks: Qwen3HooksConfig = Field(default_factory=Qwen3HooksConfig)

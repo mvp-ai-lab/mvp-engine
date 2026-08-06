@@ -24,7 +24,7 @@ import torch
 import torch.distributed as dist
 
 from mvp_engine.kit.util.step_counting import resolve_reduce_device, samples_per_step
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 
 class Confidence(IntEnum):
@@ -169,15 +169,18 @@ class MLLMStepEstimationKit:
 
     def count_source_samples(self, item: object) -> int:
         """Return how many source rows one packed MLLM sample represents."""
-        source_sample_num_attr = getattr(item, "source_sample_num", None)
-        if source_sample_num_attr is not None:
-            return int(source_sample_num_attr)
-        if not isinstance(item, dict) or "source_sample_num" not in item:
+        sample_count_attr = getattr(item, "sample_count", None)
+        if sample_count_attr is not None:
+            return int(sample_count_attr)
+        if not isinstance(item, dict):
             return 1
-        source_sample_num = item["source_sample_num"]
-        if isinstance(source_sample_num, torch.Tensor):
-            return int(source_sample_num.sum().item())
-        return int(source_sample_num)
+        metadata = item.get("metadata")
+        if not isinstance(metadata, dict):
+            return 1
+        sample_count = metadata.get("sample_count", 1)
+        if isinstance(sample_count, torch.Tensor):
+            return int(sample_count.sum().item())
+        return int(sample_count)
 
 
 class _PackedSampleEstimator:
@@ -255,7 +258,11 @@ class _PackedSampleEstimator:
 
     def _sync_stop(self, *, local_done: bool) -> bool:
         local_ready = local_done or self.confidence >= self.target_confidence
-        state = torch.tensor([int(local_ready), int(local_done)], dtype=torch.long, device=self.reduce_device)
+        state = torch.tensor(
+            [int(local_ready), int(local_done)],
+            dtype=torch.long,
+            device=self.reduce_device,
+        )
         dist.all_reduce(state, op=dist.ReduceOp.MIN, group=self.dp_group)
 
         all_ready = bool(state[0].item())
@@ -303,12 +310,18 @@ def _reduce_estimate(
 
     reduce_device = resolve_reduce_device(dp_world_size=dp_world_size, dp_group=dp_group, device=device)
     counts = torch.tensor(
-        [local.seen_packed_samples, local.seen_source_samples], dtype=torch.long, device=reduce_device
+        [local.seen_packed_samples, local.seen_source_samples],
+        dtype=torch.long,
+        device=reduce_device,
     )
     estimated_packed = torch.tensor(local.estimated_packed_samples, dtype=torch.float64, device=reduce_device)
     total_steps = torch.tensor(local.total_steps, dtype=torch.long, device=reduce_device)
     all_nonempty = torch.tensor(int(local.seen_packed_samples > 0), dtype=torch.long, device=reduce_device)
-    flags = torch.tensor([int(local.exact), int(local.confidence)], dtype=torch.long, device=reduce_device)
+    flags = torch.tensor(
+        [int(local.exact), int(local.confidence)],
+        dtype=torch.long,
+        device=reduce_device,
+    )
 
     dist.all_reduce(counts, op=dist.ReduceOp.SUM, group=dp_group)
     dist.all_reduce(estimated_packed, op=dist.ReduceOp.SUM, group=dp_group)

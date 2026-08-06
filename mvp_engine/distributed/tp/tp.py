@@ -13,7 +13,7 @@ from torch.distributed.tensor.parallel import (
     parallelize_module,
 )
 
-from mvp_engine.utils.log import logger
+from mvp_engine.observability import logger
 
 
 def apply_tp_plan(model: nn.Module, tp_mesh: Any, plan: Any) -> nn.Module:

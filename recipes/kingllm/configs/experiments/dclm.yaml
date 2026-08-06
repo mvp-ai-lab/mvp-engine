@@ -1,0 +1,65 @@
+# @package _global_
+# Minimal composable DCLM profile for kingllm.
+#
+# Groups live under recipes/kingllm/configs/{model,data,optim,parallel}/.
+# Override a whole group from CLI, for example:
+#   ... --config recipes/kingllm/configs/experiments/dclm.yaml model=qwen3_8b
+#   ... --config recipes/kingllm/configs/experiments/dclm.yaml data=dclm
+#   ... --config recipes/kingllm/configs/experiments/dclm.yaml parallel=fsdp_shard_tp
+defaults:
+  - /model: qwen3_8b
+  - /data: dclm
+  - /optim: pretrain
+  - /parallel: fsdp_shard
+  - _self_
+
+dev_mode: false
+engine: KingllmEngine
+
+seed: 42
+deterministic: false
+
+project:
+  name: "kingllm-dclm"
+  # BindPath alternative:
+  # root:
+  #   local: "./outputs"
+  #   remote: "s3://bucket/experiments"
+  #   sync_direction: "push"
+  #   sync_mode: "global_rank0"
+  root: "./outputs"
+
+log:
+  interval: 1
+  backends: ["terminal", "file"]
+  timer_window_size: 10
+
+loop:
+  policy: "iter"
+  total_steps: 10000
+
+hooks:
+  trace:
+    enabled: false
+  storage_sync:
+    enabled: true
+    direction: both
+  gc:
+    enabled: true
+    steps: 1000
+  early_stop:
+    stop_steps: null
+  mfu:
+    enabled: true
+    interval_steps: 100
+    warmup_steps: 10
+  memory:
+    enabled: true
+    interval_steps: 20
+    include_reserved: false
+    reset_peak_on_start: true
+
+checkpoint:
+  interval: 5000
+  keep_n: 2
+  hf_enable: true

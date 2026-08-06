@@ -63,18 +63,18 @@ Token-normalized (`TokenNormedLossKit` / `LLMEngine` policy):
 
 ```python
 if not self.token_loss_kit.guard_loss(loss_sum, token_count, step=ctx.step_before):
-    # Engine policy: zero loss contribution; keep unit effective tokens so the
+    # Engine policy: zero loss contribution; keep a unit loss-token count so the
     # accumulation window remains reducible after reduce_window().
     loss_sum = loss_sum * 0.0
-    effective_tokens = 1
+    loss_token_count = 1
 ctx.loss = self.token_loss_kit.accumulate_microbatch(
     loss_sum=loss_sum,
-    effective_tokens=effective_tokens,
-    total_tokens=total_tokens,
+    loss_token_count=loss_token_count,
+    input_token_count=input_token_count,
 )
 ```
 
-`total_tokens` stays the real batch total. The unit `effective_tokens` on skip is
+`input_token_count` stays the real batch total. The unit `loss_token_count` on skip is
 an **engine policy** implemented by `LLMEngine`, not a kit default.
 
 Do not alter gradient accumulation, optimizer stepping, scaler updates,

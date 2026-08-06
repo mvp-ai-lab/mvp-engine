@@ -52,16 +52,17 @@ The assembler groups samples. Final tensor construction belongs to
 Final packed dictionaries contain:
 
 - concatenated `input_ids`, `attention_mask`, and `labels`;
-- `pack_segment_ids`, with active segment ids starting at `1`;
-- `source_sample_num`, the number of source samples represented by the pack;
+- second-level `metadata.attention_segment_ids`, with active segment ids starting at `1`;
+- `metadata.sample_count`, the number of source samples represented by the pack;
+- `metadata.sample_records` and `metadata.sample_spans` for provenance alignment;
 - media tensors merged by `MLLMMediaHandler.merge_pack(...)`;
 - token counters added by the collator.
 
-`pack_segment_ids` is padded later with inactive value `0`. It is the generic
+`metadata.attention_segment_ids` is padded later with inactive value `0`. It is the generic
 boundary signal for block-causal masks, FlashAttention metadata, packed position
 ids, and debugging.
 
-Use `build_packed_block_causal_mask(pack_segment_ids, dtype=...)` for generic
+Use `build_packed_block_causal_mask(attention_segment_ids, dtype=...)` for generic
 eager/SDPA block-causal masks when the recipe needs it.
 
 ## Boundaries
@@ -73,11 +74,14 @@ DataKit owns:
 - source-sample counting;
 - media merge across samples in a pack.
 
+The shared packed-attention kit owns:
+
+- generic eager/SDPA block-causal masks;
+- FlashAttention/cu-seqlens metadata and validation.
+
 Recipe/model code owns:
 
-- packed attention masks for a specific backend;
 - multimodal position ids;
-- FlashAttention/cu-seqlens metadata;
 - model-specific packed input preparation;
 - throughput and loss-token accounting conventions.
 
@@ -87,7 +91,7 @@ Standard MLLM recipes expose packing through the knobs consumed by
 ## Step Estimation
 
 `MLLMStepEstimationKit` consumes packed dataset outputs. It counts packed
-samples and reads `source_sample_num` to estimate the packed/source compression
+samples and reads `metadata.sample_count` to estimate the packed/source compression
 ratio. Use a finite estimation source spec with `resample=False` and usually
 `resolve_refs=False`.
 
@@ -99,7 +103,7 @@ packed-output count reflects actual training packing behavior.
 - Packing length uses `sample.token_length`.
 - Overlength samples have an explicit policy.
 - `finish(drop_last=...)` behavior is understood for finite streams.
-- Packed outputs include `pack_segment_ids` and `source_sample_num`.
-- Collation pads `pack_segment_ids` with inactive `0`.
+- Packed outputs include `metadata.attention_segment_ids` and `metadata.sample_count`.
+- Collation pads `metadata.attention_segment_ids` with inactive `0`.
 - Model preparation isolates attention across packed source segments.
 - Step estimation counts packed outputs, not raw rows.

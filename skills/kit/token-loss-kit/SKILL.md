@@ -17,14 +17,14 @@ sum(per_token_loss) / global_supervised_tokens
 
 The kit provides:
 
-- module-level `apply_chunked_token_loss_patch(...)` (import from
+- module-level `patch_chunked_token_loss(...)` (import from
   `mvp_engine.kit` / `mvp_engine.kit.loss`);
 - internal `TokenNormedLossGuard` construction (no separate
   `build_loss_guard` on the token kit);
 - `guard_loss(...)` for optional per-token spike detection;
 - `accumulate_microbatch(...)` — returns the direct unnormalized loss sum;
 - `reduce_window()`;
-- `rescale_grads(...)` — multiplies grads by `1 / global_effective_tokens`;
+- `rescale_grads(...)` — multiplies grads by `1 / global_loss_token_count`;
 - `reset()`.
 
 Prefer `LLMEngine` for the shared train path: `loss_step` accumulates and sets
@@ -46,7 +46,7 @@ and rescales.
    `parallel_mesh`, and optional spike config
    (`spike_multiplier` / `spike_window_size` / `spike_min_history`). The guard
    is constructed inside the kit.
-2. Patch the model with `apply_chunked_token_loss_patch` if it does not already
+2. Patch the model with `patch_chunked_token_loss` if it does not already
    return unreduced per-token loss.
 3. Register `TokenLossPlanHook` (or use `LLMEngine.prepare_hooks`) so the bound
    plan mesh matches the kit and uses SUM gradient reduction.
@@ -63,14 +63,14 @@ and rescales.
 ### Soft Validation
 
 - model loss is unreduced per supervised token;
-- `effective_tokens` matches shifted labels after masking and packing;
+- `loss_token_count` matches shifted labels after masking and packing;
 - gradients use SUM reduction on the kit mesh;
 - no provisional backward divisor;
 - gradient rescale happens after reduction (and after AMP unscale if present),
   before clipping and optimizer step;
 - logging uses reduced global stats;
 - when using `LLMEngine` skip policy, skipped micro-batches zero the loss sum
-  and accumulate `effective_tokens=1` (engine policy).
+  and accumulate `loss_token_count=1` (engine policy).
 
 ### Hard Validation
 

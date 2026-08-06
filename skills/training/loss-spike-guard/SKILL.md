@@ -122,21 +122,21 @@ loss contribution.
 For per-token loss with `TokenNormedLossKit`, call:
 
 ```python
-if not self.token_loss_kit.guard_loss(loss_sum, effective_tokens, step=ctx.step_before):
-    # LLMEngine engine policy: zero loss, keep a unit effective-token count.
+if not self.token_loss_kit.guard_loss(loss_sum, loss_token_count, step=ctx.step_before):
+    # LLMEngine engine policy: zero loss, keep a unit loss-token count.
     loss_sum = loss_sum * 0.0
-    effective_tokens = 1
+    loss_token_count = 1
 ctx.loss = self.token_loss_kit.accumulate_microbatch(
     loss_sum=loss_sum,
-    effective_tokens=effective_tokens,
-    total_tokens=total_tokens,
+    loss_token_count=loss_token_count,
+    input_token_count=input_token_count,
 )
 ```
 
 `LLMEngine` implements this skip policy deliberately: zero loss contribution with
-`effective_tokens=1` so the accumulation window stays reducible. Recipes that
+`loss_token_count=1` so the accumulation window stays reducible. Recipes that
 override `loss_step` may choose different skip accounting, but must keep
-`global_effective_tokens > 0` after reduction. `total_tokens` stays the real
+`global_loss_token_count > 0` after reduction. `input_token_count` stays the real
 batch total.
 
 ### 5. Preserve Training Semantics
@@ -171,7 +171,7 @@ Review the modified recipe without running tests:
 - skipped micro-batches zero loss contribution before backward and before final
   metric updates;
 - for `LLMEngine` / recommended token path, skipped micro-batches accumulate
-  zero loss with `effective_tokens=1` (engine policy);
+  zero loss with `loss_token_count=1` (engine policy);
 - token guards come from `TokenNormedLossKit` (internal `TokenNormedLossGuard`);
   scalar guards from `LossKit.build_loss_guard`; do not reimplement skip logic
   in recipes or outside `mvp_engine/kit/loss/`;

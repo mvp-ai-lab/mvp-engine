@@ -1,0 +1,18 @@
+# Qwen3-8B model options (Hydra config group: model).
+# BindPath alternative:
+# pretrained_model_name_or_path:
+#   remote: "s3://bucket/models/Qwen3-8B-Base"
+#   local: "./models/Qwen3-8B-Base"
+#   sync_direction: "pull"
+#   sync_mode: "local_rank0"
+pretrained_model_name_or_path: "Qwen/Qwen3-8B-Base"
+attn_implementation: "flash_attention_2"
+load_pretrained_model: false
+gradient_checkpointing:
+  enabled: true
+  use_reentrant: false
+freeze_llm: false
+compile:
+  enabled: false
+  backend: "inductor"
+  mode: "default"

@@ -10,7 +10,7 @@ from typing import Any
 import torch.distributed as dist
 from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 DEFAULT_ROLE_DIMS: dict[str, tuple[str, ...]] = {
     "dp": ("replicate", "shard"),

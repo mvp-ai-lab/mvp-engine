@@ -6,12 +6,11 @@ deterministic: false
 
 project:
   name: "openbee"
-  dir: "./outputs"
+  root: "./outputs"
 
 log:
   interval: 1
   backends: ["terminal", "file", "wandb"]
-  accumulation_size: 1
   timer_window_size: 10
 
 parallel:
@@ -68,6 +67,12 @@ optim:
 loop:
   policy: "iter"
   total_steps: -1
+
+hooks:
+  mfu:
+    enabled: true
+    interval_steps: 100
+    warmup_steps: 10
 
 checkpoint:
   interval: 200

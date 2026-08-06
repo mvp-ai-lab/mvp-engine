@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from os import PathLike
 from pathlib import Path
-from typing import Any, ClassVar, Type, Union
+from typing import Any, ClassVar
 
 import torch
 from accelerate.utils import set_seed
@@ -35,15 +35,16 @@ from mvp_engine.engine.hooks import (
     hook,
     wrap_engine_hook_stages,
 )
-from mvp_engine.observability import TraceSetupHook
+from mvp_engine.kit.runtime import TraceHook
+from mvp_engine.observability import MetricHub, Timer, init_logger, logger
+from mvp_engine.observability.backend import FileBackend, TerminalBackend, WandbBackend
 from mvp_engine.optim import clip_grad_norm_
 from mvp_engine.utils.checkpointing.parallel_sl_util import (
     load_checkpoint,
+    resolve_resume_path,
     save_checkpoint,
+    write_latest_run_pointer,
 )
-from mvp_engine.utils.log import init_logger, logger
-from mvp_engine.utils.log.backend import FileBackend, TerminalBackend, WandbBackend
-from mvp_engine.utils.log.timer import Timer
 from mvp_engine.utils.misc import calculate_model_size, get_device, get_git_info
 
 from .loop import EngineLoop, MicrobatchContext
@@ -81,7 +82,7 @@ class Engine(ABC):
         train_loop: Training progress and boundary state.
     """
 
-    ConfigClass: ClassVar[Type[BaseEngineConfig]] = BaseEngineConfig
+    ConfigClass: ClassVar[type[BaseEngineConfig]] = BaseEngineConfig
     config: BaseEngineConfig
 
     parallel_mesh: ParallelMesh
@@ -90,7 +91,7 @@ class Engine(ABC):
     train_loader: DataLoader
     evaluate_loader: DataLoader
 
-    model: Union[torch.nn.Module, DistributedDataParallel, FSDPModule]
+    model: torch.nn.Module | DistributedDataParallel | FSDPModule
 
     optimizer: torch.optim.Optimizer
     scheduler: torch.optim.lr_scheduler.LRScheduler
@@ -98,6 +99,7 @@ class Engine(ABC):
     train_loop: EngineLoop
 
     timer: Timer  # timer for tracking per-batch time and ETA
+    metrics: MetricHub
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Wrap direct overrides of inherited Engine Hook stages."""
@@ -105,18 +107,21 @@ class Engine(ABC):
         wrap_engine_hook_stages(cls)
 
     def __init__(self, config: DictConfig):
-        """Validate config and initialize distributed, runtime, seed, and logging state."""
+        """Parse config, init distributed state, resolve runtime config fields, seed, log."""
         self.hooks = HookManager(self)
-        self.config = self.prepare_config(config)
+        self.config = self.parse_config(config)
         self.prepare_hooks()
         self.prepare_parallel()
+        self.resolve_config()
+        self.metrics = MetricHub(device=self.device, auto_register=True)
         self.prepare_runtime_info()
         self.set_seed(self.config.seed, self.config.deterministic)
         self.prepare_logger()
 
     def prepare_hooks(self) -> None:
         """Register Hooks that do not require initialized runtime state."""
-        self.hooks.register(TraceSetupHook(), priority=-(2**31))
+        if self.config.hooks.trace.enabled:
+            self.hooks.register(TraceHook.from_config(self.config.hooks.trace), priority=-(2**31))
 
     def dispose(self) -> None:
         """Release resources owned by registered Hooks."""
@@ -124,10 +129,24 @@ class Engine(ABC):
         if hook_manager is not None:
             hook_manager.dispose()
 
-    def prepare_config(self, config: DictConfig) -> BaseEngineConfig:
-        """Convert an OmegaConf config into the validated Pydantic config model."""
+    def parse_config(self, config: DictConfig) -> BaseEngineConfig:
+        """Convert an OmegaConf config into the validated Pydantic config model.
+
+        Static only: type/field checks. Placeholder values such as ``-1`` for batching
+        or ``loop.total_steps`` remain until later resolve stages.
+        """
         d = OmegaConf.to_container(config, resolve=True)
         return self.ConfigClass.model_validate(d)
+
+    def resolve_config(self) -> None:
+        """Resolve runtime-dependent config fields after ``prepare_parallel``.
+
+        Mutates ``self.config`` only. Does not build model/dataloader/dataset objects.
+        Subclasses may override to append recipe-specific resolvers after ``super()``.
+        """
+        from mvp_engine.config.batching import resolve_batching_config
+
+        resolve_batching_config(self.config, data_parallel_world_size=self.parallel_mesh.dp.world_size)
 
     @property
     def device(self) -> torch.device:
@@ -176,7 +195,12 @@ class Engine(ABC):
 
     @property
     def project_dir(self) -> Path:
-        """Root directory for outputs and checkpoints."""
+        """Experiment root: ``{project.local_root}/{project.name}``."""
+        return Path(self.config.project.local_root) / self.config.project.name
+
+    @property
+    def run_dir(self) -> Path:
+        """Per-run output root (``runtime.output_dir``): logs, config, checkpoints."""
         return Path(self.config.runtime.output_dir)
 
     @property
@@ -230,7 +254,17 @@ class Engine(ABC):
 
     @hook(EngineStage.PREPARE_RUNTIME_INFO)
     def prepare_runtime_info(self) -> None:
-        """Inject runtime metadata that depends on the initialized distributed state."""
+        """Inject runtime metadata and group outputs under the experiment root.
+
+        Layout::
+
+            {project.local_root}/
+            └── {project.name}/                 # experiment id
+                ├── {run_id}/                   # single launch
+                │   ├── config_*, log_*
+                │   └── checkpoints/
+                └── latest                      # pointer file -> run_id
+        """
         git_info = get_git_info()
         runtime = self.config.runtime
         runtime.git_info = f"<{git_info['branch']}> {git_info['commit_hash']}"
@@ -240,12 +274,11 @@ class Engine(ABC):
         runtime.torch_version = torch.__version__
 
         if not runtime.run_id:
-            local_run_id = (
-                f"{self.config.project.name}_{time.strftime('%Y%m%d%H%M%S', time.localtime())}_{secrets.token_hex(2)}"
-            )
+            local_run_id = f"{time.strftime('%Y%m%d%H%M%S', time.localtime())}_{secrets.token_hex(2)}"
             runtime.run_id = broadcast_from_main(local_run_id)
 
-        runtime.output_dir = str(Path(self.config.project.dir) / runtime.run_id)
+        # project.name is the experiment id; run_id is one launch under it.
+        runtime.output_dir = str(Path(self.config.project.local_root) / self.config.project.name / runtime.run_id)
 
     @hook(EngineStage.PREPARE_LOGGER)
     def prepare_logger(self) -> None:
@@ -282,11 +315,6 @@ class Engine(ABC):
         logger = init_logger(
             logger_backends,
             interval=self.config.log.interval,
-            accumulation_size=(
-                self.config.log.accumulation_size
-                if self.config.log.accumulation_size is not None
-                else self.config.log.interval
-            ),
         )
 
     @hook(EngineStage.PREPARE_MODEL)
@@ -326,7 +354,7 @@ class Engine(ABC):
             return
         logger.info(f"Saving checkpoint for step {steps_completed}...")
 
-        checkpoints_dir: Path = self.project_dir / "checkpoints"
+        checkpoints_dir: Path = self.run_dir / "checkpoints"
 
         # Check if checkpoints directory exists
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
@@ -334,27 +362,21 @@ class Engine(ABC):
         cur_checkpoint_dir = checkpoints_dir / (
             f"{self.loop_policy}_{epochs_completed if self.loop_policy == 'epoch' else steps_completed}"
         )
+        checkpoint_exists = broadcast_from_main(cur_checkpoint_dir.exists() if is_main_process() else False)
+        if checkpoint_exists:
+            logger.info(f"Checkpoint {cur_checkpoint_dir} already exists; skipping duplicate save.")
+            return
 
-        # Keep only last N checkpoints
+        staging_checkpoint_dir = checkpoints_dir / f".{cur_checkpoint_dir.name}.tmp"
         if is_main_process():
-            all_checkpoints = os.listdir(str(checkpoints_dir))
-            checkpoint_paths = sorted(
-                all_checkpoints,
-                key=lambda dir: int(dir.split("_")[-1]),
-            )
-            checkpoint_paths = [path for path in checkpoint_paths if path != cur_checkpoint_dir.name]
-            keep_existing_n = self.config.checkpoint.keep_n - 1
-            delete_n = max(len(checkpoint_paths) - keep_existing_n, 0)
-            for delete_path in checkpoint_paths[:delete_n]:
-                shutil.rmtree(checkpoints_dir / delete_path)
-
-        cur_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(staging_checkpoint_dir, ignore_errors=True)
+            staging_checkpoint_dir.mkdir(parents=True)
         torch.distributed.barrier()
 
         hook_state = self.hooks.state_dict()
         save_checkpoint(
             self.parallel_plan,
-            cur_checkpoint_dir,
+            staging_checkpoint_dir,
             self.model,
             self.optimizer,
             scheduler=self.scheduler,
@@ -367,23 +389,52 @@ class Engine(ABC):
         )
 
         torch.distributed.barrier()
+        if is_main_process():
+            if cur_checkpoint_dir.exists():
+                raise FileExistsError(f"Checkpoint already exists at {cur_checkpoint_dir}.")
+            os.replace(staging_checkpoint_dir, cur_checkpoint_dir)
+
+            prefix = f"{self.loop_policy}_"
+            checkpoint_paths = sorted(
+                (
+                    path
+                    for path in checkpoints_dir.iterdir()
+                    if path.is_dir() and path.name.startswith(prefix) and path.name.removeprefix(prefix).isdigit()
+                ),
+                key=lambda path: int(path.name.removeprefix(prefix)),
+            )
+            for delete_path in checkpoint_paths[: -self.config.checkpoint.keep_n]:
+                shutil.rmtree(delete_path)
+
+            # Point experiment-level ``latest`` at this run after a successful publish.
+            write_latest_run_pointer(self.project_dir, self.run_id)
+        torch.distributed.barrier()
 
     @hook(EngineStage.LOAD)
     def load(
         self,
-        ckpt_path: Union[str, PathLike],
+        ckpt_path: str | PathLike,
         restore_training_state: bool = True,
         restore_rng_state: bool = True,
     ) -> None:
         """Load training checkpoint from disk.
 
         Args:
-            ckpt_path: Path to checkpoint directory.
+            ckpt_path: Path to checkpoint directory, or ``"auto"`` to resolve
+                the latest available checkpoint through the shared util.
             restore_training_state: Whether to restore optimizer, scheduler,
                 and engine state in addition to model weights.
             restore_rng_state: Whether to restore RNG state when loading a
                 training checkpoint.
         """
+        if str(ckpt_path) == "auto":
+            ckpt_path = resolve_resume_path(
+                ckpt_path,
+                project_dir=self.project_dir,
+                loop_policy=self.loop_policy,
+            )
+            if ckpt_path is None:
+                return
         action = "Loading checkpoint" if restore_training_state else "Initializing model from checkpoint"
         logger.info(f"{action} {ckpt_path}...")
 
@@ -465,10 +516,9 @@ class Engine(ABC):
         logger.info("Building Scheduler...")
         self.scheduler = self.prepare_scheduler()
 
-        resume_path = getattr(self.config, "resume", None)
-        if resume_path is not None:
+        if self.config.resume is not None:
             self.load(
-                resume_path,
+                self.config.resume,
                 restore_training_state=True,
                 restore_rng_state=True,
             )
@@ -544,7 +594,6 @@ class Engine(ABC):
     @hook(EngineStage.TRAIN_PRE_STEP)
     def train_pre_step(self, ctx: MicrobatchContext) -> MicrobatchContext:
         """Preprocess the input data before training step."""
-        pass
 
     @hook(EngineStage.TRAIN_EXEC_STEP)
     def train_exec_step(self, ctx: MicrobatchContext) -> None:
@@ -644,9 +693,22 @@ class Engine(ABC):
         for i, lr in enumerate(current_lrs):
             other_logs[f"lr/group_{i}"] = lr
 
-        logger.log_metrics(
+        self.record_metrics(
             {**ctx.outputs["logs"], **other_logs},
-            step=self.train_loop.state.steps_completed,
+        )
+
+    def record_metrics(self, values: dict[str, Any]) -> None:
+        """Accumulate metrics and log the aggregated interval result."""
+        for name, value in values.items():
+            self.metrics.update(name, value)
+
+        step = self.train_loop.state.steps_completed
+        if not logger.should_log(step):
+            return
+
+        logger.log_metrics(
+            self.metrics.aggregate(reset=True),
+            step=step,
             total_steps=self.total_steps,
         )
 

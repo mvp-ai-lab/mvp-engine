@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 if TYPE_CHECKING:
     import torch

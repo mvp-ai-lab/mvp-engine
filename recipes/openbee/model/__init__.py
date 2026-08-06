@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     from .parallel import OpenBeeParallelPlanProvider
     from .qwen3_vl import (
         calculate_model_flops,
+        calculate_openbee_batch_flops,
         patch_qwen3vl_conv3d,
         patch_qwen3vl_model_flops,
     )
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 __all__ = [
     "OpenBeeParallelPlanProvider",
     "calculate_model_flops",
+    "calculate_openbee_batch_flops",
     "patch_qwen3vl_conv3d",
     "patch_qwen3vl_model_flops",
 ]

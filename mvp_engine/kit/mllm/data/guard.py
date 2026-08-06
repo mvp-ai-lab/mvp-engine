@@ -9,9 +9,10 @@ from typing import Any
 import torch
 from mvp_dataset.core import Assembler
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 from .sample import MLLMSample
+from .types import MLLM_METADATA_SCHEMA_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,49 +113,54 @@ class MLLMTextOnlyBatchGuard:
             dtype=batch["labels"].dtype,
             device=batch["labels"].device,
         )
-        new_pack_segment_ids = torch.zeros(
+        metadata = batch.get("metadata")
+        if not isinstance(metadata, dict):
+            raise TypeError("MLLM batches must include a metadata mapping.")
+        attention_segment_ids = metadata.get("attention_segment_ids")
+        if not isinstance(attention_segment_ids, torch.Tensor):
+            raise TypeError("MLLM metadata must include attention_segment_ids.")
+        new_attention_segment_ids = torch.zeros(
             (batch_size, output_length),
-            dtype=batch["pack_segment_ids"].dtype,
-            device=batch["pack_segment_ids"].device,
+            dtype=attention_segment_ids.dtype,
+            device=attention_segment_ids.device,
         )
         for row_index in range(batch_size):
             row_length = int(row_lengths[row_index].item())
             new_input_ids[row_index, :row_length] = batch["input_ids"][row_index, :row_length]
             new_attention_mask[row_index, :row_length] = batch["attention_mask"][row_index, :row_length]
             new_labels[row_index, :row_length] = batch["labels"][row_index, :row_length]
-            new_pack_segment_ids[row_index, :row_length] = batch["pack_segment_ids"][row_index, :row_length]
+            new_attention_segment_ids[row_index, :row_length] = attention_segment_ids[row_index, :row_length]
 
         dummy_start = int(row_lengths[0].item())
         dummy_end = dummy_start + dummy_length
-        next_segment_id = int(new_pack_segment_ids[0, :dummy_start].max().item()) + 1
+        next_segment_id = int(new_attention_segment_ids[0, :dummy_start].max().item()) + 1
         new_input_ids[0, dummy_start:dummy_end] = dummy_input_ids
         new_attention_mask[0, dummy_start:dummy_end] = dummy_attention_mask
-        new_pack_segment_ids[0, dummy_start:dummy_end] = next_segment_id
+        new_attention_segment_ids[0, dummy_start:dummy_end] = next_segment_id
 
         batch = dict(batch)
         batch["input_ids"] = new_input_ids
         batch["attention_mask"] = new_attention_mask
         batch["labels"] = new_labels
-        batch["pack_segment_ids"] = new_pack_segment_ids
+        metadata = dict(metadata)
+        metadata["attention_segment_ids"] = new_attention_segment_ids
         for key in self.media_keys:
             value = self.dummy_inputs[key]
             batch[key] = value.detach().clone() if isinstance(value, torch.Tensor) else value
 
-        batch["num_input_tokens"] = batch["attention_mask"].sum(dim=-1)
         shift_labels = torch.nn.functional.pad(batch["labels"][:, 1:], (0, 1), value=self.ignore_index)
         same_segment = torch.nn.functional.pad(
-            batch["pack_segment_ids"][:, 1:] == batch["pack_segment_ids"][:, :-1],
+            new_attention_segment_ids[:, 1:] == new_attention_segment_ids[:, :-1],
             (0, 1),
             value=False,
         )
         batch["shift_labels"] = shift_labels.masked_fill(
-            ~(same_segment & batch["pack_segment_ids"].ne(0)),
+            ~(same_segment & new_attention_segment_ids.ne(0)),
             self.ignore_index,
         )
-        batch["num_loss_tokens"] = batch["shift_labels"].ne(self.ignore_index).sum(dim=-1)
-        batch["num_source_samples"] = batch["source_sample_num"].clone()
-        batch["total_tokens"] = int(batch["num_input_tokens"].sum().item())
-        batch["effective_tokens"] = int(batch["num_loss_tokens"].sum().item())
+        metadata["input_token_count"] = int(batch["attention_mask"].sum().item())
+        metadata["loss_token_count"] = int(batch["shift_labels"].ne(self.ignore_index).sum().item())
+        batch["metadata"] = metadata
         return batch
 
     def fingerprint(self) -> str:
@@ -220,7 +226,10 @@ class MLLMGuard(Assembler[Any, Any]):
         if result.is_valid:
             return [sample]
         if self.verbose and result.reason:
-            simple_info(f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}", level="warning")
+            simple_info(
+                f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}",
+                level="warning",
+            )
         return []
 
     def finish(self, *, drop_last: bool = False) -> Iterable[Any]:
@@ -435,7 +444,7 @@ class MLLMModelInputGuard(MLLMGuard):
         if not isinstance(sample, dict):
             return CheckResult(False, "model_input.not_dict")
 
-        for key in ("input_ids", "attention_mask", "labels", "pack_segment_ids"):
+        for key in ("input_ids", "attention_mask", "labels"):
             value = sample.get(key)
             if not isinstance(value, torch.Tensor) or value.ndim != 1 or value.numel() <= 0:
                 return CheckResult(False, f"model_input.invalid_{key}")
@@ -444,10 +453,18 @@ class MLLMModelInputGuard(MLLMGuard):
             return CheckResult(False, "model_input.attention_shape_mismatch")
         if sample["input_ids"].shape != sample["labels"].shape:
             return CheckResult(False, "model_input.label_shape_mismatch")
-        if sample["input_ids"].shape != sample["pack_segment_ids"].shape:
-            return CheckResult(False, "model_input.pack_segment_shape_mismatch")
-        if int(sample.get("source_sample_num", 0)) <= 0:
-            return CheckResult(False, "model_input.invalid_source_sample_num")
+        metadata = sample.get("metadata")
+        if not isinstance(metadata, dict):
+            return CheckResult(False, "model_input.invalid_metadata")
+        if metadata.get("schema_version") != MLLM_METADATA_SCHEMA_VERSION:
+            return CheckResult(False, "model_input.invalid_metadata_schema")
+        attention_segment_ids = metadata.get("attention_segment_ids")
+        if not isinstance(attention_segment_ids, torch.Tensor) or attention_segment_ids.ndim != 1:
+            return CheckResult(False, "model_input.invalid_attention_segment_ids")
+        if sample["input_ids"].shape != attention_segment_ids.shape:
+            return CheckResult(False, "model_input.attention_segment_shape_mismatch")
+        if int(metadata.get("sample_count", 0)) <= 0:
+            return CheckResult(False, "model_input.invalid_sample_count")
         if not sample["labels"].ne(self.ignore_index).any().item():
             return CheckResult(False, "model_input.no_supervised_tokens")
         return CheckResult(True)

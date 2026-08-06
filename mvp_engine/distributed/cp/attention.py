@@ -31,6 +31,19 @@ _NATIVE_QKV_LAYOUT = "BSHD"
 _HF_QKV_LAYOUT = "BHSD"
 _SUPPORTED_QKV_LAYOUTS = (_NATIVE_QKV_LAYOUT, _HF_QKV_LAYOUT)
 _SUPPORTED_QKV_LAYOUTS_MESSAGE = ", ".join(_SUPPORTED_QKV_LAYOUTS)
+_VARLEN_CAPABLE_IMPLEMENTATIONS = frozenset(
+    {
+        _FLASH_ATTENTION_IMPL,
+        _NPU_ATTENTION_IMPL,
+        *(name for name in _TORCH_ATTENTION_IMPLS if name != "sdpa"),
+        "ulysses_sp",
+    }
+)
+
+
+def supports_packed_varlen(attn_implementation: str | None) -> bool:
+    """Return whether an attention implementation consumes packed cu_seq_lens."""
+    return attn_implementation in _VARLEN_CAPABLE_IMPLEMENTATIONS
 
 
 class UlyssesSPAttention(nn.Module):
@@ -665,4 +678,4 @@ def _sdpa_backend(attn_implementation: str):
     return backends[attn_implementation]
 
 
-__all__ = ["UlyssesSPAttention", "run_attention"]
+__all__ = ["UlyssesSPAttention", "run_attention", "supports_packed_varlen"]

@@ -1,0 +1,19 @@
+# FSDP2 full-shard on available devices (Hydra config group: parallel).
+# TP is off (mesh.tensor: 1). For FSDP + TP, use parallel=fsdp_shard_tp.
+mesh:
+  replicate: 1
+  shard: -1
+  tensor: 1
+data_parallel:
+  gradient_reduction: sum
+  reduce_dtype: float32
+  gradient_reduction_interval: window
+  prefetch: true
+  fsdp_backend_args:
+    reshard_after_forward: true
+    mp_policy:
+      param_dtype: bfloat16
+      reduce_dtype: float32
+      output_dtype: bfloat16
+    offload_policy: false
+  additional_args: {}

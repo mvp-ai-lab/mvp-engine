@@ -2,11 +2,13 @@
 
 import functools
 import inspect
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -87,13 +89,27 @@ class Hook:
         """Release resources owned by this Hook."""
 
 
+HookSelector = Hook | type[Hook]
+
+
+@dataclass(frozen=True, slots=True)
+class _HookSuspension:
+    stages: frozenset[str]
+    hooks: tuple[HookSelector, ...]
+    all_handlers: bool
+
+
 class HookManager:
     """Register, dispatch, and persist Hooks for one Engine."""
 
     def __init__(self, engine: "Engine") -> None:
         self.engine = engine
-        self._handlers: dict[str, list[tuple[int, int, Callable[[HookContext], None]]]] = {}
+        self._handlers: dict[
+            str,
+            list[tuple[int, int, Hook, Callable[[HookContext], None]]],
+        ] = {}
         self._hooks: list[Hook] = []
+        self._suspensions: list[_HookSuspension] = []
         self._exit_on_enter_error_events: set[str] = set()
         self._disposed = False
 
@@ -115,7 +131,7 @@ class HookManager:
         self._hooks.append(hook)
         for event_name, _, handler in handlers:
             registered_handlers = self._handlers.setdefault(event_name, [])
-            registered_handlers.append((priority, registration_order, handler))
+            registered_handlers.append((priority, registration_order, hook, handler))
             registered_handlers.sort(key=lambda item: (item[0], item[1]))
             if hook.requires_exit_on_enter_error and event_name.endswith(".exit"):
                 self._exit_on_enter_error_events.add(event_name)
@@ -133,9 +149,35 @@ class HookManager:
     def _run_context(self, context: HookContext) -> HookContext:
         self._ensure_active()
         registered_handlers = self._handlers.get(context.name, ())
-        for _, _, handler in registered_handlers:
+        stage_name = context.name.partition(".")[0]
+        for _, _, hook_instance, handler in registered_handlers:
+            if self._is_suspended(stage_name, hook_instance):
+                continue
             handler(context)
         return context
+
+    @contextmanager
+    def suspend(
+        self,
+        stages: str | EngineStage | Iterable[str | EngineStage] | None = None,
+        hooks: HookSelector | Iterable[HookSelector] | None = None,
+    ) -> Iterator[None]:
+        """Temporarily suspend matching stages or Hooks; empty means all."""
+        self._ensure_active()
+        normalized_stages = self._normalize_stages(stages)
+        normalized_hooks = self._normalize_hooks(hooks)
+        suspension = _HookSuspension(
+            stages=normalized_stages,
+            hooks=normalized_hooks,
+            all_handlers=not normalized_stages and not normalized_hooks,
+        )
+        self._suspensions.append(suspension)
+        try:
+            yield
+        finally:
+            popped = self._suspensions.pop()
+            if popped is not suspension:
+                raise RuntimeError("Hook suspension scopes must exit in LIFO order.")
 
     def state_dict(self) -> list[dict[str, Any]]:
         """Return Hook state in registration order."""
@@ -163,7 +205,7 @@ class HookManager:
         for hook in reversed(self._hooks):
             try:
                 hook.dispose()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 if first_exception is None:
                     first_exception = exc
 
@@ -173,6 +215,52 @@ class HookManager:
     def _ensure_active(self) -> None:
         if self._disposed:
             raise RuntimeError("HookManager has been disposed.")
+
+    def _is_suspended(self, stage_name: str, hook_instance: Hook) -> bool:
+        for suspension in reversed(self._suspensions):
+            if suspension.all_handlers or stage_name in suspension.stages:
+                return True
+            for selector in suspension.hooks:
+                if isinstance(selector, Hook):
+                    if selector is hook_instance:
+                        return True
+                elif isinstance(hook_instance, selector):
+                    return True
+        return False
+
+    @staticmethod
+    def _normalize_stages(
+        stages: str | EngineStage | Iterable[str | EngineStage] | None,
+    ) -> frozenset[str]:
+        if stages is None:
+            return frozenset()
+        values = (stages,) if isinstance(stages, (str, EngineStage)) else tuple(stages)
+        normalized = set()
+        for stage in values:
+            if isinstance(stage, EngineStage):
+                normalized.add(stage.value)
+            elif isinstance(stage, str) and stage:
+                normalized.add(stage)
+            else:
+                raise TypeError("stages must contain non-empty strings or EngineStage values.")
+        return frozenset(normalized)
+
+    @staticmethod
+    def _normalize_hooks(
+        hooks: HookSelector | Iterable[HookSelector] | None,
+    ) -> tuple[HookSelector, ...]:
+        if hooks is None:
+            return ()
+        if isinstance(hooks, Hook) or (isinstance(hooks, type) and issubclass(hooks, Hook)):
+            values = (hooks,)
+        else:
+            values = tuple(hooks)
+        for selector in values:
+            if isinstance(selector, Hook):
+                continue
+            if not isinstance(selector, type) or not issubclass(selector, Hook):
+                raise TypeError("hooks must contain Hook instances or Hook subclasses.")
+        return values
 
     @staticmethod
     def _collect_handlers(

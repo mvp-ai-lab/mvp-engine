@@ -33,7 +33,7 @@ Search:
 
 ```bash
 rg -n \
-  "MLLMPackingSpec|MLLMPackingAssembler|MLLMPack|pack_segment_ids|source_sample_num|prepare_packed" \
+  "MLLMPackingSpec|MLLMPackingAssembler|MLLMPack|attention_segment_ids|sample_count|prepare_packed" \
   recipes/<recipe> mvp_engine/kit
 ```
 
@@ -47,7 +47,7 @@ DataKit owns:
 - grouping tokenized `MLLMSample` objects;
 - producing `MLLMPack`;
 - concatenating token fields in `MLLMPack.to_model_inputs()`;
-- creating `pack_segment_ids` and `source_sample_num`;
+- creating `metadata.attention_segment_ids` and `metadata.sample_count`;
 - merging media fields through `MLLMMediaHandler.merge_pack`.
 
 Recipe code consumes these packed fields and adds model-specific preparation.
@@ -71,11 +71,11 @@ Soft checks:
 
 - packing knobs map to `MLLMPackingSpec`;
 - custom algorithms use `MLLMPackingSpec(assembler_cls=...)`;
-- packed samples include `pack_segment_ids` and `source_sample_num`;
+- packed samples include `metadata.attention_segment_ids` and `metadata.sample_count`;
 - collator pads packed metadata with inactive values;
 - model preparation prevents cross-sample attention and preserves multimodal
   position behavior;
-- total/effective token counts and step estimation count packed outputs
+- input/loss token counts and step estimation count packed outputs
   consistently.
 
 Hard checks when requested:

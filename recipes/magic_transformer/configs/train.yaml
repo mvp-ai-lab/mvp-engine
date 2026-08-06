@@ -6,7 +6,7 @@ deterministic: false
 
 project:
   name: "magic_transformer"
-  dir: "./outputs"
+  root: "./outputs"
 
 log:
   interval: 10

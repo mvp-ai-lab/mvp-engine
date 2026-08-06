@@ -30,7 +30,7 @@ def _payload(rank: int, *, loss: float = 1.0):
     return {
         "runtime": {"rank": rank},
         "recipe": {
-            "effective_tokens": 8,
+            "loss_token_count": 8,
             "loss": loss,
             "gradient_norm": 2.0,
             "ownership": {"rank": rank},

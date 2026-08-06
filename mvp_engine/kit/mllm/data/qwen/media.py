@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
 
-from mvp_engine.utils.log import simple_info
+from mvp_engine.observability import simple_info
 
 from ..media import (
     MLLMMediaHandler,

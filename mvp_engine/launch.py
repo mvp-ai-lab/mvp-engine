@@ -42,6 +42,35 @@ def _find_recipe_dir(config_path: Path) -> Path | None:
     return recipe_dir
 
 
+def _resolve_hydra_config_location(config_path: Path) -> tuple[Path, str]:
+    """Return ``(config_search_root, config_name)`` for Hydra composition.
+
+    When the file lives under ``recipes/<recipe>/configs/``, use that ``configs``
+    directory as the search root so Hydra config groups (``model/``, ``data/``,
+    ``optim/``, …) resolve. ``config_name`` is the path relative to that root
+    without the ``.yaml``/``.yml`` suffix (for example ``experiments/dclm``).
+
+    Paths outside a recipe ``configs`` tree keep the previous behavior: parent
+    directory as search root and the file stem as config name.
+    """
+    config_path = config_path.resolve()
+    if config_path.suffix not in {".yaml", ".yml"}:
+        raise ValueError(f"Config path must be a YAML file, got: {config_path}")
+
+    recipe_dir = _find_recipe_dir(config_path)
+    if recipe_dir is not None:
+        configs_root = (recipe_dir / "configs").resolve()
+        if configs_root.is_dir():
+            try:
+                relative = config_path.relative_to(configs_root)
+            except ValueError:
+                pass
+            else:
+                return configs_root, relative.with_suffix("").as_posix()
+
+    return config_path.parent, config_path.stem
+
+
 def _import_recipe_modules(recipe_dir: Path) -> None:
     """Import all Python modules under a recipe so its engine/model registries are populated."""
     has_package_entry = (RECIPES_ROOT / "__init__.py").exists() and (recipe_dir / "__init__.py").exists()
@@ -123,8 +152,7 @@ if __name__ == "__main__":
     args, remaining = parser.parse_known_args()
 
     config_path = Path(args.config).resolve()
-    config_dir = str(config_path.parent)
-    config_name = config_path.stem
+    config_dir, config_name = _resolve_hydra_config_location(config_path)
 
     recipe_dir = _find_recipe_dir(config_path)
     if recipe_dir is not None:
@@ -146,7 +174,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        from mvp_engine.utils.log import simple_info
+        from mvp_engine.observability import simple_info
 
         simple_info(f"Exception occurred: {e}")
         raise e

@@ -6,16 +6,11 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from .media import MLLMMediaHandler
+from .types import MLLM_METADATA_SCHEMA_VERSION
 
 
 class MLLMBatchCollator:
-    """Pad packed token fields and merge optional multimodal fields into a batch.
-
-    Attributes:
-        pad_token_id: Padding value for token ids.
-        media_handler: Media handler used for modality-specific batch collation.
-        ignore_index: Padding value for labels.
-    """
+    """Pad forward fields, merge media, and collect non-forward metadata."""
 
     def __init__(
         self,
@@ -24,33 +19,27 @@ class MLLMBatchCollator:
         *,
         ignore_index: int = -100,
     ) -> None:
-        """Store padding values used during batch collation.
-
-        Args:
-            pad_token_id: Padding value for ``input_ids``.
-            media_handler: Media handler used to collate model-specific media fields.
-            ignore_index: Padding value for ``labels``.
-        """
+        """Store padding values and modality-specific collation behavior."""
         self.pad_token_id = pad_token_id
         self.media_handler = media_handler
         self.ignore_index = ignore_index
 
     def __call__(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
-        """Pad token tensors, build shifted labels, collate media tensors, and add token-count metrics.
-
-        Args:
-            batch: Packed model-input samples yielded by the dataset pipeline.
-
-        Returns:
-            A batched model-input dictionary.
-
-        Raises:
-            ValueError: If required packed-sample metadata is missing.
-        """
-        if not all("pack_segment_ids" in sample for sample in batch):
-            raise ValueError("Packed MLLM samples must include pack_segment_ids.")
-        if not all("source_sample_num" in sample for sample in batch):
-            raise ValueError("Packed MLLM samples must include source_sample_num.")
+        """Collate model fields and nested packing/accounting metadata."""
+        if not batch:
+            raise ValueError("Cannot collate an empty MLLM batch.")
+        row_metadata = []
+        for sample in batch:
+            metadata = sample.get("metadata")
+            if not isinstance(metadata, dict):
+                raise TypeError("Packed MLLM samples must include a metadata mapping.")
+            if metadata.get("schema_version") != MLLM_METADATA_SCHEMA_VERSION:
+                raise ValueError("Packed MLLM metadata schema version is unsupported.")
+            if "attention_segment_ids" not in metadata:
+                raise ValueError("Packed MLLM metadata must include attention_segment_ids.")
+            if int(metadata.get("sample_count", 0)) <= 0:
+                raise ValueError("Packed MLLM metadata must include a positive sample_count.")
+            row_metadata.append(metadata)
 
         model_inputs: dict[str, Any] = {
             "input_ids": pad_sequence(
@@ -68,32 +57,40 @@ class MLLMBatchCollator:
                 batch_first=True,
                 padding_value=self.ignore_index,
             ),
-            "pack_segment_ids": pad_sequence(
-                [sample["pack_segment_ids"] for sample in batch],
-                batch_first=True,
-                padding_value=0,
-            ),
-            "source_sample_num": torch.tensor(
-                [int(sample["source_sample_num"]) for sample in batch],
-                dtype=torch.long,
-            ),
         }
         model_inputs.update(self.media_handler.collate(batch))
 
-        model_inputs["num_input_tokens"] = model_inputs["attention_mask"].sum(dim=-1)
-        shift_labels = torch.nn.functional.pad(model_inputs["labels"][:, 1:], (0, 1), value=self.ignore_index)
+        attention_segment_ids = pad_sequence(
+            [metadata["attention_segment_ids"] for metadata in row_metadata],
+            batch_first=True,
+            padding_value=0,
+        )
+        shift_labels = torch.nn.functional.pad(
+            model_inputs["labels"][:, 1:],
+            (0, 1),
+            value=self.ignore_index,
+        )
         same_segment = torch.nn.functional.pad(
-            model_inputs["pack_segment_ids"][:, 1:] == model_inputs["pack_segment_ids"][:, :-1],
+            attention_segment_ids[:, 1:] == attention_segment_ids[:, :-1],
             (0, 1),
             value=False,
         )
         shift_labels = shift_labels.masked_fill(
-            ~(same_segment & model_inputs["pack_segment_ids"].ne(0)),
+            ~(same_segment & attention_segment_ids.ne(0)),
             self.ignore_index,
         )
+        loss_token_count = int(shift_labels.ne(self.ignore_index).sum().item())
+        if loss_token_count <= 0:
+            raise ValueError("Collated MLLM batches must contain at least one loss token.")
         model_inputs["shift_labels"] = shift_labels
-        model_inputs["num_loss_tokens"] = shift_labels.ne(self.ignore_index).sum(dim=-1)
-        model_inputs["num_source_samples"] = model_inputs["source_sample_num"].clone()
-        model_inputs["total_tokens"] = int(model_inputs["num_input_tokens"].sum().item())
-        model_inputs["effective_tokens"] = int(model_inputs["num_loss_tokens"].sum().item())
+        model_inputs["metadata"] = {
+            "schema_version": MLLM_METADATA_SCHEMA_VERSION,
+            "attention_segment_ids": attention_segment_ids,
+            "ignore_index": self.ignore_index,
+            "input_token_count": int(model_inputs["attention_mask"].sum().item()),
+            "loss_token_count": loss_token_count,
+            "sample_count": sum(int(metadata["sample_count"]) for metadata in row_metadata),
+            "sample_records": [list(metadata.get("sample_records", [])) for metadata in row_metadata],
+            "sample_spans": [list(metadata.get("sample_spans", [])) for metadata in row_metadata],
+        }
         return model_inputs

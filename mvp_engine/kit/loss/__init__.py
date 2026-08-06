@@ -6,7 +6,7 @@ from .token_loss import (
     TokenLossStats,
     TokenNormedLossGuard,
     TokenNormedLossKit,
-    apply_chunked_token_loss_patch,
+    patch_chunked_token_loss,
 )
 
 __all__ = [
@@ -16,5 +16,5 @@ __all__ = [
     "TokenNormedLossGuard",
     "TokenNormedLossKit",
     "TokenLossPlanHook",
-    "apply_chunked_token_loss_patch",
+    "patch_chunked_token_loss",
 ]

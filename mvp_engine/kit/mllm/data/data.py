@@ -202,7 +202,7 @@ class MLLMDataKit:
         )
 
     def to_device(self, batch: ModelInputs, device: torch.device) -> ModelInputs:
-        """Move tensor values in one model-input batch to the target device.
+        """Move forward tensors and required layout metadata to the target device.
 
         Args:
             batch: Collated model-input dictionary.
@@ -213,5 +213,10 @@ class MLLMDataKit:
         """
         batch_on_device = {}
         for key, value in batch.items():
-            batch_on_device[key] = value.to(device) if isinstance(value, torch.Tensor) else value
+            if key == "metadata":
+                metadata = dict(value)
+                metadata["attention_segment_ids"] = metadata["attention_segment_ids"].to(device)
+                batch_on_device[key] = metadata
+            else:
+                batch_on_device[key] = value.to(device) if isinstance(value, torch.Tensor) else value
         return batch_on_device

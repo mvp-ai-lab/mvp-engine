@@ -1,7 +1,7 @@
 # Packed Attention Topology
 
 Use when the recipe builds packed or varlen attention metadata such as
-`pack_segment_ids`, `cu_seq_lens*`, `max_seqlen*`, or model-family equivalents.
+`metadata.attention_segment_ids`, `cu_seq_lens*`, `max_seqlen*`, or model-family equivalents.
 
 This file owns the contract between attention topology metadata and the Q/K/V
 tensors consumed by attention. It does not own mesh setup, generic CPKit

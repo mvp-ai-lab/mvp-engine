@@ -14,7 +14,7 @@ Use multi-agent mode when the task includes more than one of:
 
 Own:
 
-- `outputs/<run_id>/`
+- `outputs/<project.name>/<run_id>/`
 - `config_<run_id>.yaml`
 - `checkpoints/`
 

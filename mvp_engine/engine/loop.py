@@ -14,7 +14,6 @@ class LoopState:
     epochs_completed: int = 0
     micro_step: int = 0
     microbatches_completed: int = 0
-    samples_completed: int = 0
 
 
 @dataclass
@@ -30,8 +29,6 @@ class MicrobatchContext:
     data: Any = None
     outputs: Any = None
     loss: Any = None
-    sample_count: int = 0
-    metrics: dict[str, Any] = field(default_factory=dict)
     extras: dict[str, Any] = field(default_factory=dict)
 
 
@@ -97,11 +94,7 @@ class EngineLoop:
             yield ctx
             if self._control_values(ctx) != self._active_control:
                 raise ValueError("EngineLoop-owned context fields were modified.")
-            if not isinstance(ctx.sample_count, int) or ctx.sample_count < 0:
-                raise ValueError("sample_count must be a non-negative integer.")
-
             self.state.microbatches_completed += 1
-            self.state.samples_completed += ctx.sample_count
             if ctx.is_step_end:
                 self.state.steps_completed += 1
                 self.state.micro_step = 0

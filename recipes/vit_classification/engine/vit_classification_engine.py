@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader, DistributedSampler
 from mvp_engine.distributed import ParallelPlan, parallelize_model
 from mvp_engine.engine import ENGINE_REGISTRY, Engine, MicrobatchContext
 from mvp_engine.kit import OptimKit
-from mvp_engine.utils.log import logger
+from mvp_engine.observability import logger
 
 from ..configs.schema import ViTClassificationConfig
 from ..dataset import build_dataset
@@ -75,8 +75,9 @@ class ViTClassificationEngine(Engine):
 
     def prepare_optimizer(self) -> torch.optim.Optimizer:
         """Build the AdamW optimizer used by the recipe."""
+        parameter_groups = self.optim_kit.build_parameter_groups(self.model, policy="all")
         return self.optim_kit.build_optimizer(
-            self.model,
+            parameter_groups,
             optimizer="AdamW",
             lr=float(self.config.optim.lr),
             weight_decay=float(self.config.optim.weight_decay),
@@ -105,7 +106,6 @@ class ViTClassificationEngine(Engine):
     def forward_step(self, ctx: MicrobatchContext) -> None:
         """Run the forward pass and collect training metrics."""
         data: TrainBatch = ctx.data
-        ctx.sample_count = int(data["pixel_values"].shape[0])
         with torch.autocast(
             device_type=self.device_type,
             dtype=self.dtype,
