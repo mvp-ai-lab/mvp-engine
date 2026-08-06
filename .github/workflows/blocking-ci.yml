@@ -2,7 +2,7 @@ name: Blocking CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -18,7 +18,9 @@ concurrency:
 jobs:
   lint:
     name: Pre-commit
-    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'gpu-smoke'
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && (github.event.action != 'labeled' || github.event.label.name == 'gpu-smoke')
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 20
     permissions:
@@ -43,6 +45,7 @@ jobs:
     needs: lint
     if: >-
       always() && !cancelled() && github.event_name == 'pull_request'
+      && !github.event.pull_request.draft
       && (github.event.action != 'labeled' || github.event.label.name == 'gpu-smoke')
     uses: ./.github/workflows/ai-auto-approve.yml
     with:
@@ -61,6 +64,7 @@ jobs:
     needs: ai-auto-approve
     if: >-
       always() && !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'pull_request' || github.event.action != 'labeled'
       || github.event.label.name == 'gpu-smoke')
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
@@ -207,7 +211,9 @@ jobs:
   gpu-smoke:
     name: GPU Smoke
     needs: detect-gpu-smoke
-    if: needs.detect-gpu-smoke.outputs.status == 'pending'
+    if: >-
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && needs.detect-gpu-smoke.outputs.status == 'pending'
     uses: mvp-ai-lab/mvp-engine-private/.github/workflows/gpu-smoke-trusted.yml@main
     permissions:
       contents: read
@@ -216,7 +222,10 @@ jobs:
   verify-gpu-smoke:
     name: Verify GPU Smoke
     needs: [detect-gpu-smoke, gpu-smoke]
-    if: always() && !cancelled() && needs.detect-gpu-smoke.outputs.status == 'pending'
+    if: >-
+      always() && !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && needs.detect-gpu-smoke.outputs.status == 'pending'
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}
     timeout-minutes: 10
     permissions:
@@ -368,6 +377,7 @@ jobs:
     needs: [lint, ai-auto-approve, detect-gpu-smoke, gpu-smoke, verify-gpu-smoke]
     if: >-
       always() && !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'pull_request' || github.event.action != 'labeled'
       || github.event.label.name == 'gpu-smoke')
     runs-on: ${{ vars.CI_CPU_RUNNER || 'mvp-ci-cpu' }}

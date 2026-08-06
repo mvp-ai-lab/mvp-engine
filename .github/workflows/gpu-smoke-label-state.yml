@@ -2,7 +2,7 @@ name: GPU Smoke Label State
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
   workflow_run:
     workflows: ["Blocking CI"]
     types: [completed]
@@ -78,6 +78,12 @@ jobs:
             if (context.eventName === "pull_request_target") {
               const pullRequest = context.payload.pull_request;
               const pullNumber = pullRequest.number;
+              if (pullRequest.draft) {
+                await removeLabel(pullNumber, requestLabel);
+                await removeLabel(pullNumber, passedLabel);
+                core.info(`Cleared GPU smoke state for draft PR #${pullNumber}.`);
+                return;
+              }
               if (context.payload.action === "labeled") {
                 if (context.payload.label?.name !== requestLabel) return;
                 await removeLabel(pullNumber, passedLabel);
@@ -146,6 +152,12 @@ jobs:
               repo,
               pull_number: pullNumber,
             });
+            if (pullRequest.draft) {
+              await removeLabel(pullNumber, requestLabel);
+              await removeLabel(pullNumber, passedLabel);
+              core.info(`Cleared GPU smoke state for draft PR #${pullNumber}.`);
+              return;
+            }
             if (pullRequest.state !== "open" || pullRequest.head.sha !== run.head_sha) {
               core.info(`Ignored stale Blocking CI run ${run.id} for PR #${pullNumber}.`);
               return;
@@ -193,7 +205,11 @@ jobs:
                 repo,
                 pull_number: pullNumber,
               });
-              if (latestPullRequest.state !== "open" || latestPullRequest.head.sha !== run.head_sha) {
+              if (
+                latestPullRequest.state !== "open"
+                || latestPullRequest.draft
+                || latestPullRequest.head.sha !== run.head_sha
+              ) {
                 await removeLabel(pullNumber, passedLabel);
                 core.info(`Ignored stale GPU smoke result for PR #${pullNumber}.`);
                 return;
@@ -224,6 +240,10 @@ jobs:
                 repo,
                 pull_number: pullNumber,
               });
+              if (latestPullRequest.draft) {
+                await removeLabel(pullNumber, passedLabel);
+                return;
+              }
               if (latestPullRequest.state === "open" && latestPullRequest.head.sha === run.head_sha) {
                 await removeLabel(pullNumber, passedLabel);
               }
@@ -270,7 +290,7 @@ jobs:
               repo,
               pull_number: pullNumber,
             });
-            if (pullRequest.state !== "open" || pullRequest.head.sha !== expectedHeadSha) {
+            if (pullRequest.state !== "open" || pullRequest.draft || pullRequest.head.sha !== expectedHeadSha) {
               await removePassedLabel();
               core.info(`Ignored stale GPU smoke result for PR #${pullNumber}.`);
               return;
@@ -287,7 +307,11 @@ jobs:
               repo,
               pull_number: pullNumber,
             });
-            if (latestPullRequest.state !== "open" || latestPullRequest.head.sha !== expectedHeadSha) {
+            if (
+              latestPullRequest.state !== "open"
+              || latestPullRequest.draft
+              || latestPullRequest.head.sha !== expectedHeadSha
+            ) {
               await removePassedLabel();
               core.info(`Removed stale GPU smoke result from PR #${pullNumber}.`);
               return;
