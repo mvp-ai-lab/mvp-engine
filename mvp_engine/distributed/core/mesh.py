@@ -10,7 +10,7 @@ from typing import Any
 import torch.distributed as dist
 from torch.distributed.device_mesh import DeviceMesh, init_device_mesh
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 DEFAULT_ROLE_DIMS: dict[str, tuple[str, ...]] = {
     "dp": ("replicate", "shard"),
@@ -80,7 +80,7 @@ class ParallelMesh:
                 f"but distributed world size is {world_size}."
             )
 
-        simple_info(
+        logger.info(
             f"Device Mesh initializing: {' / '.join(mesh_dim_names)} ({' / '.join(str(x) for x in mesh_shape)})..."
         )
 

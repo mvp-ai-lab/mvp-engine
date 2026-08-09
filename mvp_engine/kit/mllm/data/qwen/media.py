@@ -10,7 +10,7 @@ import torch
 from PIL import Image
 from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 from ..media import (
     MLLMMediaHandler,
@@ -177,10 +177,10 @@ class QwenImageHandler(MLLMMediaTypeHandler):
             ]
             image_inputs = processor.image_processor(images=resized_images, do_resize=False, return_tensors="pt")
         except FileNotFoundError as exc:
-            simple_info(f"dropping sample with missing image media: {exc}", level="warning")
+            logger.warning(f"dropping sample with missing image media: {exc}")
             return empty_model_sample()
         except (OSError, ValueError) as exc:
-            simple_info(f"dropping sample with unreadable media: {exc}", level="warning")
+            logger.warning(f"dropping sample with unreadable media: {exc}")
             return empty_model_sample()
 
         return {

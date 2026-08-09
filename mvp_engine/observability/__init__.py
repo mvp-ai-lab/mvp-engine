@@ -41,21 +41,37 @@ __all__ = [
     "init_logger",
     "logger",
     "parse_log_level",
-    "simple_info",
 ]
 
 
 class LoggerProxy:
-    """A proxy that forwards attribute access to the actual logger instance.
+    """Global logger entrypoint that works before and after ``init_logger``.
 
-    This allows `from mvp_engine.observability import logger` to work correctly
-    even when the logger is initialized after the import.
+    Message APIs (``debug``/``info``/``warning``/``error``) fall back to console
+    output when the logger is not initialized yet. Other methods still require
+    ``init_logger()`` first.
     """
 
     _instance: Optional["Logger"] = None
 
+    def debug(self, message: object, *, main_only: bool = False) -> None:
+        """Log a debug message, with console fallback before init."""
+        self._log("debug", message, main_only=main_only)
+
+    def info(self, message: object, *, main_only: bool = False) -> None:
+        """Log an informational message, with console fallback before init."""
+        self._log("info", message, main_only=main_only)
+
+    def warning(self, message: object, *, main_only: bool = False) -> None:
+        """Log a warning message, with console fallback before init."""
+        self._log("warning", message, main_only=main_only)
+
+    def error(self, message: object, *, main_only: bool = False) -> None:
+        """Log an error message, with console fallback before init."""
+        self._log("error", message, main_only=main_only)
+
     def __getattr__(self, name):
-        """Forward attribute access to the initialized logger instance."""
+        """Forward non-message APIs to the initialized logger instance."""
         if self._instance is None:
             raise RuntimeError("Logger not initialized. Call init_logger() first.")
         return getattr(self._instance, name)
@@ -63,6 +79,42 @@ class LoggerProxy:
     def __bool__(self):
         """Return whether the global logger has been initialized."""
         return self._instance is not None
+
+    def _log(self, level: str, message: object, *, main_only: bool) -> None:
+        """Dispatch a message to the real logger or console fallback."""
+        if main_only and int(os.getenv("RANK", "0")) != 0:
+            return
+
+        text = message if isinstance(message, str) else str(message)
+        if self._instance is not None:
+            getattr(self._instance, level)(text)
+            return
+        self._fallback_print(text, level)
+
+    def _fallback_print(self, message: str, level: str) -> None:
+        """Print to console when the global logger is not initialized."""
+        from rich.console import Console
+
+        _, LogLevel, parse_log_level = _load_logger_symbols()
+        parsed_level = parse_log_level(level)
+        configured_level = _parse_env_log_level()
+        if parsed_level < configured_level:
+            return
+
+        level_name = "WARN" if parsed_level == LogLevel.WARNING else level.upper()
+        level_color = {
+            LogLevel.DEBUG: "dim",
+            LogLevel.INFO: "cyan",
+            LogLevel.WARNING: "yellow",
+            LogLevel.ERROR: "red",
+        }[parsed_level]
+
+        console = Console(color_system="auto")
+        date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        console.print(
+            f"[bold]{date_str}[/bold] | [{level_color}]{level_name}[/{level_color}] | {message}",
+            soft_wrap=True,
+        )
 
 
 _LOGGER_PROXY = LoggerProxy()
@@ -146,51 +198,6 @@ def init_logger(
     )
     globals()["logger"] = _LOGGER_PROXY
     return _LOGGER_PROXY._instance
-
-
-def simple_info(message: str, level: str = "info") -> None:
-    """Log a message using the global logger and fallback console output.
-
-    Args:
-        message: Message content.
-        level: One of ``debug``, ``info``, ``warn``/``warning``, or ``error``.
-    """
-    from rich.console import Console
-
-    _, LogLevel, parse_log_level = _load_logger_symbols()
-
-    parsed_level = parse_log_level(level)
-    logger_instance = get_logger()
-
-    if logger_instance is not None:
-        if parsed_level == LogLevel.DEBUG:
-            _LOGGER_PROXY.debug(message)
-        elif parsed_level == LogLevel.INFO:
-            _LOGGER_PROXY.info(message)
-        elif parsed_level == LogLevel.WARNING:
-            _LOGGER_PROXY.warning(message)
-        else:
-            _LOGGER_PROXY.error(message)
-        return
-
-    configured_level = _parse_env_log_level()
-    if parsed_level < configured_level:
-        return
-
-    level_name = "WARN" if parsed_level == LogLevel.WARNING else level.upper()
-    level_color = {
-        LogLevel.DEBUG: "dim",
-        LogLevel.INFO: "cyan",
-        LogLevel.WARNING: "yellow",
-        LogLevel.ERROR: "red",
-    }[parsed_level]
-
-    console = Console(color_system="auto")
-    date_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    console.print(
-        f"[bold]{date_str}[/bold] | [{level_color}]{level_name.upper()}[/{level_color}] | {message}",
-        soft_wrap=True,
-    )
 
 
 def __getattr__(name: str):

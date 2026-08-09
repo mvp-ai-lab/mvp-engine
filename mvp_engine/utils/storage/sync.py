@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from mvp_engine.distributed.utils import get_rank
 from mvp_engine.engine.hooks import Hook, HookContext, on
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 from mvp_engine.utils.storage.bind_path import BindPath
 from mvp_engine.utils.storage.unifs import UniFS
 from mvp_engine.utils.storage.urls import normalize
@@ -73,7 +73,7 @@ def _shorten_path(value: str | None, limit: int = 56) -> str:
 
 def _log_transfer(direction: Literal["pull", "push"], source: str | None, destination: str | None) -> None:
     if get_rank() == 0:
-        simple_info(f"[storage] {direction} {_shorten_path(source)} -> {_shorten_path(destination)}")
+        logger.info(f"[storage] {direction} {_shorten_path(source)} -> {_shorten_path(destination)}")
 
 
 def _all_ranks_finalized(context: HookContext) -> bool:
@@ -208,7 +208,7 @@ class StorageSyncHook(Hook):
             return
         if not _all_ranks_finalized(context):
             if get_rank() == 0:
-                simple_info("[storage] skipped push because training finalization failed on at least one rank")
+                logger.info("[storage] skipped push because training finalization failed on at least one rank")
             return
         fs = self._fs_or_env()
         sync_config_paths(context.engine.config, fs, direction="push")

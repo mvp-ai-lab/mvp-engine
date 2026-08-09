@@ -10,7 +10,7 @@ import torch
 from mvp_dataset.core import Assembler
 from mvp_dataset.core.resume import stable_fingerprint
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 from .schema import LLMSchemaHandler
 from .spec import LLMSampleSpec
@@ -171,7 +171,7 @@ class LLMSample:
                 for chunk_index, (input_ids, labels, attention_mask) in enumerate(tokenized_chunks)
             ]
         except Exception as exc:  # noqa: BLE001 - malformed source rows are intentionally dropped
-            simple_info(exc, level="debug")
+            logger.debug(exc)
             return []
         return chunks
 

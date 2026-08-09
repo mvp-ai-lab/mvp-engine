@@ -7,7 +7,7 @@ from mvp_engine.distributed.utils import (
     configure_distributed_socket_ifnames,
     get_local_rank,
 )
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 from mvp_engine.utils.misc import get_device
 
 
@@ -35,7 +35,7 @@ def initialize_process_group():
     if device.type == "cuda":
         torch.cuda.set_device(device)
     elif device.type == "cpu":
-        simple_info("Using CPU for distributed training.")
+        logger.info("Using CPU for distributed training.")
         return
     elif device.type == "npu":
         torch.npu.set_device(device)
@@ -47,12 +47,12 @@ def initialize_process_group():
         configured_ifnames = configure_distributed_socket_ifnames(device.type)
 
     if rank == 0 and configured_ifnames:
-        simple_info(
+        logger.info(
             "Distributed socket interfaces: "
             + ", ".join(f"{env_name}={ifname}" for env_name, ifname in configured_ifnames.items())
         )
 
-    simple_info(
+    logger.info(
         f"Parallel Process Group Initializing: [bold]rank {rank}/{world_size}[/bold] on [yellow]{device}[/yellow]..."
     )
 
@@ -63,4 +63,4 @@ def initialize_process_group():
         rank=rank,
     )
 
-    simple_info(f"Process Group Initialized [bold]rank {rank}/{world_size}[/bold] on [yellow]{device}[/yellow]")
+    logger.info(f"Process Group Initialized [bold]rank {rank}/{world_size}[/bold] on [yellow]{device}[/yellow]")

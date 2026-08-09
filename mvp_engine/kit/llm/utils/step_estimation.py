@@ -8,7 +8,7 @@ import torch
 import torch.distributed as dist
 
 from mvp_engine.kit.util.step_counting import StepCountingKit, samples_per_step
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +44,7 @@ class LLMStepEstimationKit:
             data_parallel_group=data_parallel_group,
             device=device,
         )
-        simple_info(
+        logger.info(
             f"LLM step estimation: exact=True, packed_samples={result.total_samples}, "
             f"samples_per_step={per_step}, dp_world_size={data_parallel_world_size}, "
             f"total_steps={result.total_steps}"

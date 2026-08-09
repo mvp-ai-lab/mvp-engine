@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 if TYPE_CHECKING:
     import torch
@@ -70,15 +70,14 @@ class LossGuard:
         if is_spike:
             token_text = f", micro_tokens={token_count}" if token_count is not None else ""
             loss_factor = current_loss / baseline if baseline > 0 else float("inf")
-            simple_info(
+            logger.warning(
                 "Loss spike skip at step "
                 f"{step}: micro_loss={current_loss:.4f}, "
                 f"baseline_loss={baseline:.4f}, "
                 f"history_size={len(self.loss_history)}, "
                 f"loss_factor={loss_factor:.2f}, "
                 f"spike_multiplier={self.spike_multiplier}"
-                f"{token_text}",
-                level="warning",
+                f"{token_text}"
             )
             return True
 

@@ -174,9 +174,9 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        from mvp_engine.observability import simple_info
+        from mvp_engine.observability import logger
 
-        simple_info(f"Exception occurred: {e}")
+        logger.error(f"Exception occurred: {e}")
         raise e
     finally:
         try:

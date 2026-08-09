@@ -9,7 +9,7 @@ from typing import Any
 import torch
 from mvp_dataset.core import Assembler
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 from .sample import MLLMSample
 from .types import MLLM_METADATA_SCHEMA_VERSION
@@ -226,10 +226,7 @@ class MLLMGuard(Assembler[Any, Any]):
         if result.is_valid:
             return [sample]
         if self.verbose and result.reason:
-            simple_info(
-                f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}",
-                level="warning",
-            )
+            logger.warning(f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}")
         return []
 
     def finish(self, *, drop_last: bool = False) -> Iterable[Any]:

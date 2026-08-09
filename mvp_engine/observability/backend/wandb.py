@@ -9,9 +9,9 @@ try:
 
     _WANDB_AVAILABLE = True
 except ImportError:
-    from mvp_engine.observability import simple_info
+    from mvp_engine.observability import logger
 
-    simple_info("Wandb is not installed!")
+    logger.warning("Wandb is not installed!")
     _WANDB_AVAILABLE = False
 
 from numbers import Number

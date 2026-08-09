@@ -24,7 +24,7 @@ import torch
 import torch.distributed as dist
 
 from mvp_engine.kit.util.step_counting import resolve_reduce_device, samples_per_step
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 
 class Confidence(IntEnum):
@@ -127,7 +127,7 @@ class MLLMStepEstimationKit:
         if not all_ranks_nonempty:
             raise RuntimeError("MLLM step estimation found a data-parallel rank with no packed samples.")
 
-        simple_info(
+        logger.info(
             f"MLLM step estimation: exact={result.exact}, confidence={result.confidence.name}, "
             f"seen_packed={result.seen_packed_samples}, seen_source={result.seen_source_samples}, "
             f"total_source={result.total_source_samples}, compression_ratio={result.compression_ratio:.6f}, "

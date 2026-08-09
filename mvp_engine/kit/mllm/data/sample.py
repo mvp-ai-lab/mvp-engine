@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 from .media import MLLMMediaHandler, empty_model_sample
 from .schema import MLLMSchemaHandler
@@ -191,7 +191,7 @@ class MLLMSample:
                 raise ValueError("sample has no supervised tokens after tokenization/truncation.")
             self._model_media = {}
         except Exception as exc:  # noqa: BLE001 - malformed source rows are intentionally dropped
-            simple_info(exc, level="debug")
+            logger.debug(exc)
             self.set_empty()
         return self
 

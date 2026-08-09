@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import torch
 import torch.distributed as dist
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 SampleCounter = Callable[[object], int]
 """Map one consumed dataset item to the number of training samples it represents."""
@@ -87,7 +87,7 @@ class StepCountingKit:
         if not all_ranks_nonempty:
             raise RuntimeError("Step counting found a data-parallel rank with no training samples.")
 
-        simple_info(
+        logger.info(
             f"Step counting: total_samples={total_samples}, samples_per_step={per_step}, "
             f"dp_world_size={data_parallel_world_size}, total_steps={total_steps}"
         )

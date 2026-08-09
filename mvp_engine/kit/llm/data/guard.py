@@ -10,7 +10,7 @@ import torch
 from mvp_dataset.core import Assembler
 from mvp_dataset.core.resume import stable_fingerprint
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 from .sample import LLMSample
 from .schema import LLMPretrainTextSchemaHandler, LLMSchemaHandler
@@ -56,10 +56,7 @@ class LLMGuard(Assembler[Any, Any]):
                 f"{self.__class__.__name__} rejected sample: reason={result.reason} sample={self._sample_info(sample)}"
             )
         if self.verbose and result.reason:
-            simple_info(
-                f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}",
-                level="warning",
-            )
+            logger.warning(f"Data guard skip: reason={result.reason} sample={self._sample_info(sample)}")
         return []
 
     def finish(self, *, drop_last: bool = False) -> Iterable[Any]:

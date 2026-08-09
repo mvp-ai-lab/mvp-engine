@@ -20,7 +20,7 @@ from torch.distributed.checkpoint.state_dict import (
 
 from mvp_engine.distributed.core.plan import ParallelPlan
 from mvp_engine.distributed.utils import broadcast_from_main, get_rank, is_main_process
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 from mvp_engine.optim import GradientScaler
 
 OPTIM_STATE_KEY = "state"
@@ -97,10 +97,10 @@ def resolve_resume_path(
     if is_main_process():
         checkpoint = resolve_auto_resume_checkpoint(project_dir, loop_policy)
         if checkpoint is None:
-            simple_info(f"Resume auto found no checkpoint under {project_dir}; starting from scratch.")
+            logger.info(f"Resume auto found no checkpoint under {project_dir}; starting from scratch.")
         else:
             local_path = str(checkpoint)
-            simple_info(f"Resume auto selected checkpoint {local_path}.")
+            logger.info(f"Resume auto selected checkpoint {local_path}.")
     resolved = broadcast_from_main(local_path)
     return resolved or None
 
@@ -229,7 +229,7 @@ def _get_hf_model_state_dict(plan: ParallelPlan, model: nn.Module) -> dict[str, 
         if hasattr(base_model, "module"):
             return _normalize_hf_state_dict(base_model.module.state_dict())
 
-        simple_info("DDP backend detected but model is not wrapped!")
+        logger.info("DDP backend detected but model is not wrapped!")
         return _normalize_hf_state_dict(base_model.state_dict())
 
     options = StateDictOptions(
@@ -260,7 +260,7 @@ def _load_hf_checkpoint(plan: ParallelPlan, checkpoint_dir: Path, model: nn.Modu
             base_model.module.load_state_dict(state_dict)
             return
 
-        simple_info("DDP backend detected but model is not wrapped!")
+        logger.info("DDP backend detected but model is not wrapped!")
         base_model.load_state_dict(state_dict)
         return
 
@@ -340,7 +340,7 @@ def save_checkpoint(
                 cur_checkpoint_dir / f"{prefix}model.pt",
             )
         else:
-            simple_info("DDP backend detected but model is not wrapped!")
+            logger.info("DDP backend detected but model is not wrapped!")
             torch.save(
                 base_model.state_dict(),
                 cur_checkpoint_dir / f"{prefix}model.pt",
@@ -365,7 +365,7 @@ def save_checkpoint(
             optim_sd = get_optimizer_state_dict(model, optimizer, options=options)
             missing_count = _fill_missing_optimizer_states(model, optim_sd)
             if missing_count > 0 and is_main_process():
-                simple_info(f"Filled {missing_count} missing optimizer state entries before checkpoint save.")
+                logger.info(f"Filled {missing_count} missing optimizer state entries before checkpoint save.")
             optimizer_checkpoint_path = _get_dcp_optimizer_checkpoint_path(cur_checkpoint_dir, prefix)
             _save_dcp_state_dict(optimizer_checkpoint_path, {"optimizer": optim_sd})
             del optim_sd
@@ -430,7 +430,7 @@ def load_checkpoint(
             if hasattr(base_model, "module"):
                 base_model.module.load_state_dict(torch.load(checkpoint_dir / f"{prefix}model.pt", map_location="cpu"))
             else:
-                simple_info("DDP backend detected but model is not wrapped!")
+                logger.info("DDP backend detected but model is not wrapped!")
                 base_model.load_state_dict(torch.load(checkpoint_dir / f"{prefix}model.pt", map_location="cpu"))
             if optimizer is not None:
                 optimizer.load_state_dict(torch.load(checkpoint_dir / f"{prefix}optimizer.pt", map_location="cpu"))
@@ -450,7 +450,7 @@ def load_checkpoint(
                 _load_dcp_state_dict(optimizer_checkpoint_path, optimizer_state_dict)
                 missing_count = _fill_missing_optimizer_states(model, optimizer_state_dict["optimizer"])
                 if missing_count > 0 and is_main_process():
-                    simple_info(f"Filled {missing_count} missing optimizer state entries before checkpoint load.")
+                    logger.info(f"Filled {missing_count} missing optimizer state entries before checkpoint load.")
                 set_optimizer_state_dict(model, optimizer, optimizer_state_dict["optimizer"])
     elif hf_enable and hf_checkpoint_path.exists():
         _load_hf_checkpoint(plan, checkpoint_dir, model, prefix)

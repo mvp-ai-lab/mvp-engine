@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from mvp_engine.observability import simple_info
+from mvp_engine.observability import logger
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -126,7 +126,10 @@ class HookManager:
         handlers = self._collect_handlers(hook)
         registration_order = len(self._hooks)
         handler_lines = "\n".join(f"  - {event_name} → {method_name}" for event_name, method_name, _ in handlers)
-        simple_info(f"✓ Hook registered: {hook.__class__.__name__} (priority={priority})\n{handler_lines}")
+        logger.info(
+            f"✓ Hook registered: {hook.__class__.__name__} (priority={priority})\n{handler_lines}",
+            main_only=True,
+        )
 
         self._hooks.append(hook)
         for event_name, _, handler in handlers:
