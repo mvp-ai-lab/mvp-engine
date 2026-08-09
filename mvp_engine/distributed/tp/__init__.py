@@ -7,6 +7,7 @@ from .plan import (
     TPPlacement,
     TPPlan,
     TPPlanSpec,
+    TPPrepareAction,
     build_tp_plan,
     validate_tp_plan,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "TPPlacement",
     "TPPlan",
     "TPPlanSpec",
+    "TPPrepareAction",
     "TensorParallelConfig",
     "apply_tp_plan",
     "build_tp_plan",

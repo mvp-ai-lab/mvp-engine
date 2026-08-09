@@ -269,7 +269,9 @@ class KingllmEngine(LLMEngine):
                 mode=self.config.model.compile.mode,
             )
 
-        provider = KingllmParallelPlanProvider()
+        provider = KingllmParallelPlanProvider(
+            sequence_parallel=self.config.parallel.tensor_parallel.sequence_parallel,
+        )
         return parallelize_model(model, self.parallel_mesh, self.config.parallel.model_dump(), provider)
 
     # -------------------------------------------------------------------------

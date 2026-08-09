@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.distributed as dist
 import torch.nn as nn
-from torch.distributed.tensor import DTensor
+from torch.distributed.tensor import DTensor, Partial, Replicate
 
 from ..utils import get_world_size
 from .plan import BoundParameterGradSum, ParameterGradOwner, ParameterGradTarget
@@ -158,7 +158,7 @@ def _reduce_group(parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGr
     for parameter in parameters:
         _validate_parameter_layout(parameter)
 
-    presence = _presence_mask(parameters, group=group)
+    presence, needs_sum = _presence_mask(parameters, group=group)
     active: list[nn.Parameter] = []
     for index, parameter in enumerate(parameters):
         if not presence[index]:
@@ -168,23 +168,72 @@ def _reduce_group(parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGr
         local_grad = _local_tensor(parameter.grad)
         if local_grad.is_sparse or not local_grad.is_floating_point():
             raise ValueError("Invalid gradient discovered after presence consensus.")
-        active.append(parameter)
+        if needs_sum[index] > 0:
+            active.append(parameter)
     if not active:
         return
 
     _bucketed_sum(active, group=group)
+    for parameter in active:
+        _finalize_partial_grad(parameter, group=group)
 
 
-def _presence_mask(parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGroup | None) -> list[bool]:
-    """One all-reduce of presence flags for the whole owner schedule."""
+def _presence_mask(
+    parameters: tuple[nn.Parameter, ...], *, group: dist.ProcessGroup | None
+) -> tuple[list[float], list[float]]:
+    """One all-reduce of presence flags and per-parameter SUM-need votes.
+
+    The second flag makes the ``_needs_group_sum`` decision unanimous across the
+    group: any rank voting "needs SUM" forces every rank to participate, so a
+    rank-local placement mismatch (e.g. a missing grad synthesized with the
+    parameter's finalized placement while a peer still holds ``Partial(sum)``)
+    can never split the group and hang the bucket all-reduce.
+    """
     device = _local_tensor(parameters[0]).device
     flags = torch.tensor(
-        [1.0 if parameter.grad is not None else 0.0 for parameter in parameters],
+        [
+            [1.0 if parameter.grad is not None else 0.0, 1.0 if _needs_group_sum(parameter, group=group) else 0.0]
+            for parameter in parameters
+        ],
         device=device,
         dtype=torch.float32,
     )
     dist.all_reduce(flags, op=dist.ReduceOp.SUM, group=group)
-    return [bool(value > 0) for value in flags.tolist()]
+    return flags[:, 0].tolist(), flags[:, 1].tolist()
+
+
+def _needs_group_sum(parameter: nn.Parameter, *, group: dist.ProcessGroup | None) -> bool:
+    """Whether this rank's grad still requires the explicit group SUM.
+
+    FSDP2 finalizes the tensor-parallel ``Partial(sum)`` of DTensor parameters
+    during backward (its post-backward path redistributes partials over the
+    TP mesh dim), so SUMming such a grad over the tensor group again would
+    double-count it. Detection is placement-based on the mesh dimensions whose
+    process group matches ``group`` exactly: a non-Partial placement there means
+    the group contribution is already included. Plain (non-DTensor) grads
+    always need the explicit SUM because their per-rank partiality is
+    invisible. Size-one mesh dimensions never match, since their group cannot
+    equal a larger reduce group.
+    """
+    grad = parameter.grad
+    if grad is None:
+        return True
+    if not isinstance(grad, DTensor) or not isinstance(parameter, DTensor):
+        return True
+    matched = _matched_group_dims(grad.device_mesh, group)
+    if not matched:
+        # The group is not a mesh dimension of this grad, so its contribution
+        # is invisible to the DTensor and still needs the explicit SUM.
+        return True
+    for dimension in matched:
+        placement = grad.placements[dimension]
+        if isinstance(placement, Partial):
+            if placement.reduce_op == "sum":
+                return True
+            raise ValueError("Parameter gradient SUM supports only Partial(sum) gradients.")
+        # Replicate/Shard placements there are owned by torch or FSDP2 and are
+        # already finalized over this group.
+    return False
 
 
 def _bucketed_sum(parameters: list[nn.Parameter], *, group: dist.ProcessGroup | None) -> None:
@@ -236,8 +285,73 @@ def _validate_parameter_layout(parameter: nn.Parameter) -> None:
     if isinstance(parameter, DTensor) or isinstance(grad, DTensor):
         if not isinstance(parameter, DTensor) or not isinstance(grad, DTensor):
             raise ValueError("DTensor layout mismatch for parameter-gradient SUM.")
-        if parameter.device_mesh != grad.device_mesh or parameter.placements != grad.placements:
+        if parameter.device_mesh != grad.device_mesh:
             raise ValueError("DTensor placement mismatch for parameter-gradient SUM.")
+        for parameter_placement, grad_placement in zip(parameter.placements, grad.placements, strict=True):
+            if parameter_placement == grad_placement:
+                continue
+            if (
+                isinstance(parameter_placement, Replicate)
+                and isinstance(grad_placement, Partial)
+                and grad_placement.reduce_op == "sum"
+            ):
+                # Sequence-parallel ranks see only their local sequence-slice
+                # contribution: a replicated parameter legitimately carries a
+                # Partial(sum) gradient that the explicit SUM finalizes.
+                continue
+            raise ValueError("DTensor placement mismatch for parameter-gradient SUM.")
+
+
+def _finalize_partial_grad(parameter: nn.Parameter, *, group: dist.ProcessGroup | None) -> None:
+    """Rewrite Partial(sum) grad placements back to the parameter's placements.
+
+    ``_bucketed_sum`` already wrote the fully reduced local values, so this only
+    re-wraps the same local storage with the finalized placements on mesh dims
+    whose process group matches ``group`` exactly; otherwise the optimizer
+    would reduce the same Partial(sum) gradient a second time. Other dims keep
+    their Partial placement for a later SUM.
+
+    The grad is replaced with a fresh DTensor via ``from_local`` on purpose:
+    mutating the existing grad spec in place would corrupt the cached specs
+    shared with the DTensor sharding-propagation machinery and silently break
+    later backward passes. Global shape/stride are passed explicitly so that
+    unchanged sharded dims keep their exact logical metadata.
+    """
+    grad = parameter.grad
+    if grad is None or not isinstance(grad, DTensor) or not isinstance(parameter, DTensor):
+        return
+    if grad.placements == parameter.placements:
+        return
+    new_placements = list(grad.placements)
+    for dimension in _matched_group_dims(grad.device_mesh, group):
+        if not isinstance(grad.placements[dimension], Partial):
+            continue
+        parameter_placement = parameter.placements[dimension]
+        if not isinstance(parameter_placement, Replicate):
+            raise ValueError("DTensor placement mismatch for parameter-gradient SUM.")
+        new_placements[dimension] = parameter_placement
+    if tuple(new_placements) == grad.placements:
+        return
+    parameter.grad = DTensor.from_local(
+        _local_tensor(grad),
+        grad.device_mesh,
+        tuple(new_placements),
+        run_check=False,
+        shape=grad.shape,
+        stride=grad.stride(),
+    )
+
+
+def _matched_group_dims(mesh: Any, group: dist.ProcessGroup | None) -> list[int]:
+    """Mesh dimensions whose process group exactly matches ``group``."""
+    if group is None:
+        return []
+    group_ranks = frozenset(dist.get_process_group_ranks(group))
+    return [
+        dimension
+        for dimension in range(mesh.ndim)
+        if frozenset(dist.get_process_group_ranks(mesh.get_group(dimension))) == group_ranks
+    ]
 
 
 def _native_ownership(parameter: nn.Parameter) -> str:

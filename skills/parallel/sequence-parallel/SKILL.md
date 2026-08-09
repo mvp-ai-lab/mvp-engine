@@ -27,16 +27,17 @@ The repo runtime contract is fixed:
    placement when that flag is true. TP itself is activated solely by the
    resolved `ParallelMesh` (tensor dimension size > 1).
 2. `mvp_engine/distributed/tp/tp.py` builds sequence-aware `ColwiseParallel` /
-   `RowwiseParallel` layouts and `SequenceParallel(sequence_dim=1)` for
-   sequence placements.
+   `RowwiseParallel` layouts and `SequenceParallel` using each action's
+   `sequence_dim` (default 1).
 3. Explicit tensor-sequence parameter SUMs live on `TPPlan.parameter_grad_sums`
    and run through `grad_accumulation_scope` / `reduce_cp_tp_parameter_grads`
    after the accumulation window closes.
 
 Recipe SP intent is expressed only through the same `TPPlanSpec`: `"sequence"`
-placements on `TPAction`, `tensor_parallel.sequence_parallel=true` in the plan
+placements and `sequence_dim` on `TPAction`, optional official prepare boundaries
+through `TPPrepareAction`, `tensor_parallel.sequence_parallel=true` in the plan
 config passed to `parallelize_model`, and `parameter_grad_sums` for replicated
-parameters that consume sequence-sharded activations. Runtime SP layouts use
+parameters that consume sequence-sharded activations. The default is
 `sequence_dim=1` (`[batch, seq, hidden]`).
 
 ## Required Inputs
@@ -46,11 +47,11 @@ Identify these before editing:
 - target recipe path;
 - top-level model class used by training;
 - existing `ParallelPlanProvider.build_tp_plan_spec` / `TPPlanSpec`;
-- norm modules that should run on sequence shards (runtime validates
-  `"sequence"` against `nn.LayerNorm`);
+- modules that should run on sequence shards and satisfy the sequence-local
+  compatibility contract;
 - tensor kwargs passed into those modules, such as masks, scales, position ids,
   or cache tensors;
-- sequence dimension used by the model's hidden states (runtime SP path uses
+- sequence dimension used by the model's hidden states (default
   `sequence_dim=1`, i.e. `[batch, seq, hidden]`);
 - dataset or dataloader sharding code, including any `RuntimeContext`,
   `DataLoadMesh`, sampler, or rank/world-size logic;
@@ -173,11 +174,10 @@ def build_tp_plan_spec(self, model: nn.Module) -> TPPlanSpec:
 
 Notes:
 
-- runtime SP layouts use `sequence_dim=1` (`[batch, seq, hidden]`); models that
-  need `[seq, batch, hidden]` require runtime support that is not exposed as a
-  plan field today;
-- `"sequence"` placements must target direct-child `nn.LayerNorm` modules under
-  current preflight validation;
+- runtime SP layouts use `TPAction.sequence_dim`, defaulting to 1 for
+  `[batch, seq, hidden]`; recipes may set 0, 2, or a negative dimension;
+- `"sequence"` placements must target direct-child modules compatible with
+  `SequenceParallel`; the placement is an explicit compatibility declaration;
 - when `sequence_parallel=true`, at least one sequence placement is required.
 
 ### 4. Review Boundaries
@@ -195,8 +195,8 @@ Read `references/sp_rules.md` for layout notes. Prefer
   which need the plan-owned SUM of the newly added `.grad` delta after the
   accumulation window closes;
 - norms that are safe on local sequence shards;
-- tensor kwargs passed into SP-planned modules, because runtime hooks only
-  prepare the first positional tensor input;
+- tensor kwargs passed into SP-planned modules; use `TPPrepareAction` positional
+  and kwarg layouts when an official prepare boundary must redistribute them;
 - any loss, router, sampler, cache, logging, or metric code that needs the full
   sequence.
 
@@ -221,7 +221,7 @@ Review the modified recipe without running tests:
   dimensions such as `replicate` and `shard`;
 - `TPPlanSpec` is provided by the recipe `ParallelPlanProvider`;
 - sequence placements use `"sequence"` and TP placements use `"col"` or `"row"`;
-- sequence targets are direct-child `nn.LayerNorm` modules;
+- sequence targets are direct-child, sequence-local, DTensor-compatible modules;
 - entry and output boundaries have been reviewed for full-sequence assumptions;
 - tensor kwargs into SP-planned modules are absent, already layout-compatible, or
   handled in recipe code;
@@ -268,8 +268,8 @@ recipes/<recipe>/tests/skills/sequence-parallel/test_sequence_layout_impact.py
 The impact test should run with `tensor_parallel.sequence_parallel=true` and
 inspect a stable hook point before/after SP-planned modules. Assert local
 hidden-state sequence length is divided across the tensor mesh, while batch and
-hidden dimensions remain compatible with the recipe's model layout. Current
-runtime SP uses `sequence_dim=1` for `[batch, seq, hidden]`.
+hidden dimensions remain compatible with the recipe's configured
+`TPAction.sequence_dim` (default 1 for `[batch, seq, hidden]`).
 
 Add optional numerical impact validation when the task requires proof that SP
 preserves model semantics. Use a recipe-local file such as:

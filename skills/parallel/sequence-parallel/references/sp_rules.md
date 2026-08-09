@@ -109,35 +109,36 @@ behavior:
 - `"row"` maps to `RowwiseParallel()`.
 
 When `tensor_parallel.sequence_parallel=true`, the same TP styles become
-sequence-layout aware (runtime uses `sequence_dim=1`):
+sequence-layout aware using `TPAction.sequence_dim` (default 1):
 
-- `"col"` maps to `ColwiseParallel(input_layouts=Shard(1))`;
-- `"row"` maps to `RowwiseParallel(output_layouts=Shard(1))`;
-- `"sequence"` maps to `SequenceParallel(sequence_dim=1, use_local_output=True)`.
+- `"col"` maps to `ColwiseParallel(input_layouts=Shard(sequence_dim))`;
+- `"row"` maps to `RowwiseParallel(output_layouts=Shard(sequence_dim))`;
+- `"sequence"` maps to `SequenceParallel(sequence_dim=sequence_dim)` and preserves DTensor outputs.
 
 Column-parallel modules annotate local tensor inputs as sequence-sharded, then
 redistribute to the replicated layout they need before computing. Row-parallel
 modules produce sequence-sharded outputs. Do not assume every op inside a
 TP-covered module sees the same local sequence length as its caller.
 
-Current runtime SP is fixed to `sequence_dim=1` for `[batch, seq, hidden]`
-tensors. Models that need `[seq, batch, hidden]` require runtime support that is
-not exposed as a plan field today.
+The default `sequence_dim=1` covers `[batch, seq, hidden]`. Recipes may configure
+other integer dimensions, including negative dimensions, directly on each
+`TPAction`.
 
 Preflight validation requires `"sequence"` placements to target direct-child
-`nn.LayerNorm` modules, and requires at least one `"sequence"` placement when
-`sequence_parallel=true`.
+modules, but does not infer compatibility from module types or class names. The
+placement is an explicit compatibility declaration. At least one `"sequence"`
+placement is required when `sequence_parallel=true`.
 
 ## Planning Rules
 
 - Keep projection linears as `"col"` and `"row"` placements.
-- Put norm modules safe on sequence shards as `"sequence"` placements (currently
-  `nn.LayerNorm` only under preflight).
+- Put sequence-local modules safe on sequence shards, such as compatible norms
+  and dropout, as `"sequence"` placements.
 - Put col/row and sequence placements in the same `TPPlanSpec` (same or sibling
   rules).
-- Do not mark modules with tensor kwargs as `"sequence"` unless those kwargs are
-  already layout-compatible or handled in recipe code. Runtime hooks prepare the
-  first positional tensor input, not arbitrary tensor kwargs.
+- Use `TPPlanSpec.prepare_rules` with `TPPrepareAction` when positional inputs,
+  tensor kwargs, or outputs need official `PrepareModuleInput`,
+  `PrepareModuleOutput`, or `PrepareModuleInputOutput` redistribution.
 - Use runtime class names / types or exact paths in selectors.
 - Use direct child module names as placement names.
 - Declare `parameter_grad_sums` for replicated parameters that consume
@@ -202,10 +203,9 @@ Output boundaries:
 
 ## Norm, Dropout, And Elementwise Modules
 
-Usually safe for `"sequence"` when preflight allows the module type:
+Usually safe for `"sequence"` when their implementation supports DTensor:
 
-- LayerNorm and RMSNorm over hidden dimension (runtime currently validates
-  `nn.LayerNorm` for `"sequence"`);
+- LayerNorm and RMSNorm over hidden dimension;
 - dropout applied independently per element;
 - activation functions;
 - residual dropout when both residual branches have matching sequence-sharded
@@ -254,7 +254,7 @@ layers, and custom norms/dropouts not covered by `SequenceParallel`.
   or uneven-shard handling exists.
 - TP/SP group ranks read different samples or different packed-batch layouts.
 - A `"sequence"` plan selects a wrapper class that training never instantiates.
-- A `"sequence"` target is not a direct-child `nn.LayerNorm`.
+- A `"sequence"` target is not a direct-child module.
 - A `"sequence"` module receives tensor kwargs whose layouts were not prepared.
 - A row-parallel output is consumed by code that expects a replicated full
   sequence.

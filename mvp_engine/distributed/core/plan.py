@@ -147,8 +147,28 @@ def _validate_cp_tp_composition(context_plan: "CPPlan | None", tensor_plan: "TPP
     cp_layouts = {id(module): rule.action.qkv_layout for rule in context_plan.rules for module in rule.selector.modules}
     for rule in tensor_plan.rules:
         has_sequence = any(placement.style == "sequence" for placement in rule.action.placements)
-        if has_sequence and any(cp_layouts.get(id(module)) == "BHSD" for module in rule.selector.modules):
-            raise ValueError("CP BHSD output cannot feed TP sequence placement; use BSHD for CP -> TP composition.")
+        if not has_sequence:
+            continue
+        qkv_layouts = [cp_layouts[id(module)] for module in rule.selector.modules if id(module) in cp_layouts]
+        if not qkv_layouts:
+            continue
+        if not -4 <= rule.action.sequence_dim < 4:
+            raise ValueError(
+                "CP QKV tensors are 4D, so TP sequence placement dimension must be between -4 and 3, "
+                f"not {rule.action.sequence_dim}."
+            )
+        sequence_dim = rule.action.sequence_dim % 4
+        for qkv_layout in qkv_layouts:
+            if qkv_layout == "BHSD":
+                raise ValueError(
+                    "CP BHSD output cannot feed TP sequence placement "
+                    f"on dimension {rule.action.sequence_dim}; use BSHD for CP -> TP composition."
+                )
+            if qkv_layout == "BSHD" and sequence_dim != 1:
+                raise ValueError(
+                    "CP BSHD output requires TP sequence placement on dimension 1 "
+                    f"(or equivalent negative dimension), not {rule.action.sequence_dim}."
+                )
 
 
 __all__ = ["ParallelPlan"]

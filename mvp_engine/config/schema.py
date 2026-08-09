@@ -133,7 +133,8 @@ class BaseTensorParallelConfig(BaseModel):
     """Top-level TP plan semantics plus provider argument bucket.
 
     TP exposes no PyTorch backend kwarg surface, so only top-level fields and
-    ``additional_args`` (provider-facing) are present.
+    ``additional_args`` (provider-facing) are present. Recipe-owned
+    ``TPAction.sequence_dim`` defaults to 1 when sequence parallel is enabled.
     """
 
     model_config = ConfigDict(frozen=False)

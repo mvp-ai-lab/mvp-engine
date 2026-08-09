@@ -20,5 +20,5 @@ data_parallel:
     offload_policy: false
   additional_args: {}
 tensor_parallel:
-  sequence_parallel: false
+  sequence_parallel: true
   additional_args: {}
